@@ -1,6 +1,6 @@
 /* Keeps the app on the phone so it opens without internet. Raise VERSION with every release. */
-const VERSION = 'trivista-7';
-const CORE = ['./', 'style.css', 'js/files.js', 'js/store.js', 'js/items.js', 'js/edit.js', 'js/pdf.js', 'js/tools.js', 'js/app.js', 'js/imaging.js', 'logo.svg', 'mark.svg', 'vendor/anek.woff2', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'sample.jpg'];
+const VERSION = 'trivista-8';
+const CORE = ['./', 'style.css', 'js/files.js', 'js/store.js', 'js/items.js', 'js/edit.js', 'js/pdf.js', 'js/parts.js', 'js/tools.js', 'js/app.js', 'js/imaging.js', 'logo.svg', 'mark.svg', 'vendor/anek.woff2', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'sample.jpg'];
 self.addEventListener('install', e => e.waitUntil(caches.open(VERSION).then(c => c.addAll(CORE.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('trivista-') && k !== VERSION && k !== 'trivista-big').map(k => caches.delete(k)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {

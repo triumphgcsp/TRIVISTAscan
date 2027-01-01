@@ -1,7 +1,7 @@
 /* Saving, PDF tools, watermark, page numbers, settings and backup. */
 'use strict';
 const Tools = (() => {
-  const A = () => window.App, shut = () => A().$('#sheet').close(), VERSION = '3.4';
+  const A = () => window.App, shut = () => A().$('#sheet').close(), VERSION = '3.5';
   const btn = (t, f, o) => A().el('button', { textContent: t, onclick: f, ...o }), h3 = t => A().el('h3', { textContent: t }), p = (t, c = '') => A().el('p', { textContent: t, className: c }), acts = (...k) => A().el('div', { className: 'acts' }, ...k), h2 = t => A().el('h2', { textContent: t });
   const field = (ph, o) => A().el('input', { className: 'field', placeholder: ph, 'aria-label': ph, ...o }), check = (t, on, f) => A().el('label', { className: 'check' }, A().el('input', { type: 'checkbox', checked: on, onchange() { f(this.checked); } }), t);
   const slide = (t, min, max, v, f) => A().el('label', { className: 'slide' }, t, A().el('input', { type: 'range', min, max, value: v, oninput() { f(+this.value); } }));
@@ -192,6 +192,9 @@ const Tools = (() => {
     const V = ['tesseract.min.js', 'worker.min.js', 'pdf-lib.min.js', 'forge.min.js', 'pdf.min.mjs', 'pdf.worker.min.mjs', 'dancing.woff2', 'vibes.woff2', 'caveat.woff2'].map(f => 'vendor/' + f), list = await (await fetch('vendor/list.json')).json(), all = [...new Set([...V, ...list.map(f => 'vendor/' + f), ...A().langs().map(l => `lang/${l}.traineddata.gz`)])]; b.disabled = true;
     try { for (const [i, u] of all.entries()) { b.textContent = `Getting ${i + 1} of ${all.length}`; const r = await fetch(u); if (!r.ok) throw new Error('a part could not be downloaded'); await r.arrayBuffer(); } b.textContent = 'Ready to use without internet'; } catch (e) { b.disabled = false; b.textContent = 'Try again'; A().failed(e); }
   }
+  const link = (t, href) => A().el('a', { href, target: '_blank', rel: 'noopener', textContent: t });
+  const partRow = x => A().el('li', {}, A().el('strong', { textContent: `${x.name} ${x.version}`.trim() }), p(x.use), p('Licence: ' + x.licence, 'note'), A().el('div', { className: 'links' }, link('Project page', x.link), btn('Licence text', () => licence(x), { 'aria-label': 'Licence text of ' + x.name })));
+  async function licence(x) { try { const r = await fetch(`vendor/licenses/${x.text}.txt`); if (!r.ok) throw new Error('the licence text could not load'); A().sheet(h2(x.name), A().el('pre', { textContent: await r.text() }), acts(btn('Close', shut, { className: 'do' }))); } catch (e) { A().failed(e); } }
   async function settings() {
     const { $, el, chips, prefs, savePrefs, Store } = A(), box = $('#setlist'), part = (t, ...k) => el('section', {}, h2(t), ...k), set = (k, v) => { prefs[k] = v; savePrefs(); }, sigs = el('div', { className: 'sigs' }); let withSigs = false;
     for (const k of await Sign.list()) { const b = await Store.get('blobs', k); sigs.append(el('div', {}, el('img', { src: URL.createObjectURL(b), alt: 'Saved signature' }), btn('Delete', async e => { await Store.del('blobs', k); e.target.parentElement.remove(); }, { className: 'txt warn' }))); }
@@ -204,7 +207,7 @@ const Tools = (() => {
       part('Backup', p('Put all your files in one backup file and keep it where you choose. Nothing is sent by the app.', 'note'), check('Include my saved signatures', false, v => { withSigs = v; }), acts(btn('Make a backup', () => backup(withSigs).catch(A().failed), { className: 'do' }), btn('Bring back a backup', () => pickFile('.trivista,application/octet-stream,application/zip', false, ([f]) => restore(f))))),
       part('Use without internet', p('The app opens without internet by itself. This also gets the text reader for your chosen languages and the PDF tools, about 20 MB.', 'note'), acts(btn('Get everything now', e => offline(e.target)))),
       part('Privacy', p('Your files stay on this device. We do not upload, copy or keep them.'), acts(btn('Read the full disclaimer', A().showTerms))),
-      part('About', el('img', { className: 'mark', src: 'mark.svg', alt: '', width: 56, height: 56 }), p(`TRIVISTA Scan ${VERSION}`), p('A product of TRIUMPHGCSP'), p('Credits: SSTECH SALEM COMMERCIALS PRIVATE LIMITED', 'note'), el('p', {}, 'Contact: ', A().mail()), el('p', { className: 'note' }, el('a', { href: 'https://github.com/triumphgcsp/TRIVISTAscan', textContent: 'Source code' }), ' and ', el('a', { href: 'https://github.com/triumphgcsp/TRIVISTAscan/blob/main/THIRD_PARTY.md', textContent: 'open source parts used' }))));
+      part('About', el('img', { className: 'mark', src: 'mark.svg', alt: '', width: 56, height: 56 }), p(`TRIVISTA Scan ${VERSION}`), p('A product of TRIUMPHGCSP'), p('Credits: SSTECH SALEM COMMERCIALS PRIVATE LIMITED', 'note'), el('p', {}, 'Contact: ', A().mail()), h3('Source code'), p('The code of this app can be read by anyone on GitHub.'), link('github.com/triumphgcsp/TRIVISTAscan', 'https://github.com/triumphgcsp/TRIVISTAscan'), h3('Open source parts used'), p('TRIVISTA Scan is built with the free software below. Thank you to everyone who made it. Each part stays under its own licence.'), ...PARTS.flatMap(([g, list]) => [el('h3', { className: 'group', textContent: g }), el('ul', { className: 'parts' }, ...list.map(partRow))]), p('This software is based in part on the work of the Independent JPEG Group.', 'note')));
   }
   return { save, watermark, numbers, settings, theme, start, more, makePDF, flatten };
 })();
