@@ -650,7 +650,7 @@ const showTerms = () => sheet(el('h2', { textContent: 'Disclaimer and terms of u
   el('div', { className: 'acts' }, el('button', { className: 'do', textContent: 'Close', onclick: () => $('#sheet').close() })));
 
 /* ---------- getting around ---------- */
-let wantTab = '', opened = false;
+let wantTab = '', opened = false, trip = false;
 const go = h => { location.hash = h; };
 async function route() {
   if (!opened) return; // locked
@@ -684,7 +684,25 @@ async function takeFiles(list, m = 'page', name) {
   if (!d.order.length) { docs = docs.filter(x => x !== d); await Store.del('docs', d.id); if (doc === d) go(''); }
   return d;
 }
+/* telling others about the app, and putting its icon on the phone. WhatsApp makes the picture card by itself from the link */
+const LINK = 'https://triumphgcsp.github.io/TRIVISTAscan/', TELL = 'TRIVISTA Scan: free document scanner and PDF editor. Tap to open: ' + LINK;
+function tell() {
+  const b = (t, f, o) => el('button', { textContent: t, onclick: f, ...o }), pass = d => navigator.share(d).catch(e => { if (e.name !== 'AbortError') toast('This device could not share it. Copy the link instead.'); });
+  sheet(el('h2', { textContent: 'Share this app' }), el('p', { textContent: 'The link shows the app picture in the chat. People tap it and the app opens.' }), el('div', { className: 'acts' },
+    b('Send on WhatsApp', () => { trip = true; window.open('https://wa.me/?text=' + encodeURIComponent(TELL), '_blank', 'noopener'); }, { className: 'do' }),
+    navigator.share ? b('Other apps', () => { trip = true; pass({ title: 'TRIVISTA Scan', text: 'Free document scanner and PDF editor', url: LINK }); }) : null,
+    b('Copy link', async () => { try { await navigator.clipboard.writeText(LINK); toast('Link copied'); } catch { toast(LINK, null, null, 15000); } }),
+    b('Poster with QR code', async () => { const r = await fetch('poster.jpg'); if (!r.ok) throw new Error('the poster could not load. Check your internet connection.'); Tools.offer(await r.blob(), 'TRIVISTA Scan poster.jpg'); })));
+}
+let asked = null; const placed = matchMedia('(display-mode: standalone)').matches || navigator.standalone; if (placed) $('#install').hidden = true;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); asked = e; }); addEventListener('appinstalled', () => { $('#install').hidden = true; asked = null; toast('The TRIVISTA Scan icon is on your phone.'); });
+async function install() {
+  if (asked) { const a = asked; asked = null; a.prompt(); await a.userChoice; return; }
+  const apple = /iphone|ipad/i.test(navigator.userAgent), steps = apple ? ['Open this page in Safari.', 'Tap the Share button, the square with an arrow.', 'Tap Add to Home Screen, then Add.'] : ['Tap the three dots at the top right of Chrome.', 'Tap Add to Home screen, or Install app.', 'Tap Install or Add.'];
+  sheet(el('h2', { textContent: 'Add the icon to your phone' }), el('ol', { className: 'tips' }, ...steps.map(t => el('li', { textContent: t }))), el('p', { className: 'note', textContent: 'The icon then opens the app like any other app.' }), el('div', { className: 'acts' }, el('button', { className: 'do', textContent: 'Close', onclick: () => $('#sheet').close() })));
+}
 const acts = {
+  tell, install,
   privacy: showTerms,
   home: () => go(''), files: () => go('files'), fav: () => go('favourites'), settings: () => go('settings'), add: () => sheet(el('h2', { textContent: 'Add pages' }), el('div', { className: 'acts' }, el('button', { className: 'do', textContent: 'Scan with camera', onclick: () => { $('#sheet').close(); go('camera'); } }), el('button', { textContent: 'Photos or PDF files', onclick: () => { $('#sheet').close(); $('#files').click(); } }))),
   'd-edit': () => openTab('edit'), 'd-sign': () => openTab('sign'), 'd-more': () => Tools.more(), 'p-save': () => need(1) && Tools.save(chosen()), scan: () => { navigator.storage?.persist?.(); go('camera'); }, import: () => $('#files').click(),
@@ -738,7 +756,7 @@ async function openLock() {
   box.hidden = true; rest.forEach(e => { e.inert = false; }); if (reset) setTimeout(() => Tools.lockSheet('reset'), 400);
 }
 /* leaving the app covers the screen, so the list of recent apps shows no document, and locks it after the chosen time */
-let away = 0, trip = false; // a trip: choosing a file or sharing one, which also leaves the app for a moment
+trip = false; let away = 0; // a trip: choosing a file or sharing one, which also leaves the app for a moment
 const pressed = HTMLInputElement.prototype.click; HTMLInputElement.prototype.click = function () { if (this.type === 'file') trip = true; return pressed.call(this); }; document.addEventListener('click', e => { if (e.target.type === 'file') trip = true; });
 const leaving = () => { if (Safe.on) { away ||= Date.now(); $('#cover').hidden = false; } }, back = () => { if (document.hidden) return; if (Safe.on && away && Date.now() - away > Math.max(trip ? 300000 : 3000, (prefs.lockAfter ?? 5) * 60000) && !waiting && !ocrBusy) return location.reload(); away = 0; trip = false; $('#cover').hidden = true; };
 document.addEventListener('visibilitychange', () => document.hidden ? leaving() : back()); addEventListener('pagehide', leaving); addEventListener('pageshow', back);

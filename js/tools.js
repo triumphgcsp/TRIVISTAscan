@@ -1,7 +1,7 @@
 /* Saving, PDF tools, watermark, page numbers, settings and backup. */
 'use strict';
 const Tools = (() => {
-  const A = () => window.App, shut = () => A().$('#sheet').close(), VERSION = '4.2';
+  const A = () => window.App, shut = () => A().$('#sheet').close(), VERSION = '4.3';
   const btn = (t, f, o) => A().el('button', { textContent: t, onclick: f, ...o }), h3 = t => A().el('h3', { textContent: t }), p = (t, c = '') => A().el('p', { textContent: t, className: c }), acts = (...k) => A().el('div', { className: 'acts' }, ...k), h2 = t => A().el('h2', { textContent: t });
   const field = (ph, o) => A().el('input', { className: 'field', placeholder: ph, 'aria-label': ph, ...o }), check = (t, on, f) => A().el('label', { className: 'check' }, A().el('input', { type: 'checkbox', checked: on, onchange() { f(this.checked); } }), t);
   const slide = (t, min, max, v, f) => A().el('label', { className: 'slide' }, t, A().el('input', { type: 'range', min, max, value: v, oninput() { f(+this.value); } }));
@@ -254,5 +254,5 @@ const Tools = (() => {
       part('Privacy', p('Your files stay on this device. We do not upload, copy or keep them.'), acts(btn('Read the full disclaimer', A().showTerms))),
       part('About', el('img', { className: 'mark', src: 'mark.svg', alt: '', width: 56, height: 56 }), p(`TRIVISTA Scan ${VERSION}`), p('A product of TRIUMPHGCSP'), p('Credits: SSTECH SALEM COMMERCIALS PRIVATE LIMITED', 'note'), el('p', {}, 'Contact: ', A().mail()), h3('Source code'), p('Copyright © 2027 TRIUMPHGCSP. All rights reserved.'), el('p', {}, 'The code of this app can be read by anyone on GitHub. To reuse it, you need written permission from ', A().mail(), ' and must visibly credit TRIUMPHGCSP.'), link('github.com/triumphgcsp/TRIVISTAscan', 'https://github.com/triumphgcsp/TRIVISTAscan'), h3('Open source parts used'), p('TRIVISTA Scan is built with the free software below. Thank you to everyone who made it. Each part stays under its own licence.'), ...PARTS.flatMap(([g, list]) => [el('h3', { className: 'group', textContent: g }), el('ul', { className: 'parts' }, ...list.map(partRow))]), p('This software is based in part on the work of the Independent JPEG Group.', 'note')));
   }
-  return { lockSheet, save, share, watermark, numbers, settings, theme, start, more, makePDF, flatten };
+  return { offer, lockSheet, save, share, watermark, numbers, settings, theme, start, more, makePDF, flatten };
 })();
