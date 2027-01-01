@@ -2,7 +2,7 @@
 
 A free document scanner, PDF editor and signing app that runs in the browser. No account and no page limit. Every file is processed and kept on your own phone or computer.
 
-A product of TRIUMPH. Credits: SSTECH.
+A product of TRIUMPH. Credits: SSTECH. Contact: tamil@sstechsalem.com
 
 **Open it: https://triumphgcsp.github.io/TRIVISTAscan/**
 
@@ -21,6 +21,8 @@ A product of TRIUMPH. Credits: SSTECH.
 - Saves searchable PDF, JPG, Word or plain text
 
 ## Privacy and disclaimer
+
+The full disclaimer and terms of use are in the app, under Settings and at the foot of the home screen.
 
 - Photos, pages, text and files are processed and stored only in the browser on the user's own device. They are not uploaded, copied or kept on any server.
 - No advertising, analytics or cookies.
