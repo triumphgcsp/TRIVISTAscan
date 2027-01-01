@@ -2,8 +2,10 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<!-- Lets this page connect only to its own address, not to any other site -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' blob: data:; worker-src 'self' blob:; form-action 'none'; base-uri 'self'; object-src 'none'">
 <title>TRIVISTA Scan: free document scanner</title>
-<meta name="description" content="Scan papers, books and ID cards with your phone camera. Automatic crop, straightening, finger removal, text reading in Indian languages and searchable PDF. Free, with no page limit, and your pages stay on your phone.">
+<meta name="description" content="Scan papers, books and ID cards with your phone camera. Automatic crop, straightening, finger removal, text reading in Indian languages and searchable PDF. Free, with no page limit, and your scans stay on your own phone or computer.">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#ffb600">
 <link rel="manifest" href="manifest.webmanifest">
@@ -18,7 +20,7 @@
   <header class="hero">
     <div class="wrap">
       <h1>TRIVISTA Scan</h1>
-      <p>Free document scanner. No page limit, no account.</p>
+      <p>Free, with no page limit. Your scans stay on your device.</p>
       <svg class="fan" viewBox="0 0 360 150" role="img" aria-label="A crooked sheet becomes a straight, clean page">
         <g class="s1"><path d="M22 40 108 18 128 128 34 142Z"/><path class="ln" d="M38 54 100 40M41 70 104 57M44 86 107 74M46 102 90 94"/><path class="thumb" d="M4 116c14-16 34-20 42-10s-2 24-20 34H4Z"/></g>
         <g class="s2"><path d="M138 24 222 24 222 140 138 140Z"/><path class="ln" d="M152 44H208M152 60H208M152 76H208M152 92H190"/><path class="cut" d="M132 34V18H148M212 18H228V34M228 130V146H212M148 146H132V130"/></g>
@@ -42,7 +44,16 @@
       <button class="plain" data-do="sample">Try it on a sample photo</button>
     </div>
     <p class="note" id="space"></p>
-    <p class="note">Your pages stay on this phone. They are not uploaded anywhere. If you clear this site's data in your browser, your scans are deleted too, so save important ones as PDF. <a href="https://github.com/triumphgcsp/TRIVISTAscan">Source code</a></p>
+    <section id="promise" aria-labelledby="promise-h">
+      <svg viewBox="0 0 24 24"><path d="M5 11h14v10H5zM8 11V7.5a4 4 0 0 1 8 0V11M12 15v2.5"/></svg>
+      <div>
+        <h2 id="promise-h">Your scans stay on your device</h2>
+        <p>Photos, pages, text and PDFs are made and kept only on this phone or computer. We do not upload, copy or keep them on any server.</p>
+        <p><strong>You keep the only copy.</strong> If you clear this site’s data in your browser, your scans are deleted and we cannot get them back. Save important ones as PDF.</p>
+        <button class="plain" data-do="privacy">Read the full disclaimer</button>
+      </div>
+    </section>
+    <p class="note"><a href="https://github.com/triumphgcsp/TRIVISTAscan">Source code</a></p>
   </main>
 </section>
 

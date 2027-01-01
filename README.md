@@ -1,6 +1,6 @@
 # TRIVISTA Scan
 
-A free document scanner that runs in the phone's browser. No account, no page limit, no server: every photo is processed and kept on the phone.
+A free document scanner that runs in the phone's browser. No account and no page limit. Every photo is processed and kept on your own phone or computer.
 
 **Open it: https://triumphgcsp.github.io/TRIVISTAscan/**
 
@@ -12,9 +12,17 @@ A free document scanner that runs in the phone's browser. No account, no page li
 - Reads text in English, Tamil, Hindi, Telugu, Kannada, Malayalam, Marathi, Bengali, Gujarati and Punjabi
 - Saves searchable PDF (optional password), JPG, Word or plain text
 
+## Privacy and disclaimer
+
+- Photos, pages, text and files are processed and stored only in the browser on the user's own device. They are not uploaded, copied or kept on any server.
+- No advertising, analytics or cookies.
+- The app itself is downloaded from GitHub Pages. Like any web host, GitHub may record visitor details such as IP addresses. Scans are not part of that.
+- There is no backup. Clearing the site's browser data deletes the scans, and they cannot be recovered. Users are responsible for saving their own copies.
+- Automatic results can contain mistakes. The app is free and comes without any guarantee.
+
 ## Limits
 
-- The number of pages is limited only by the free space on the phone.
+- The number of pages is limited only by the free space on the device.
 - Writing hidden under a finger is not in the photo, so it cannot be brought back.
 - Clearing the site's data in the browser deletes the scans. Save important ones as PDF.
 

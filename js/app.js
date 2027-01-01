@@ -54,7 +54,7 @@ function thumbURL(p) {
 }
 function failed(err) {
   console.error(err);
-  toast(/quota|space|full/i.test(err.name + err.message) ? 'Your phone is out of space for this site. Save and delete an old scan, then try again.' : 'That did not work: ' + (err.message || err), null, null, 9000);
+  toast(/quota|space|full/i.test(err.name + err.message) ? 'This device is out of space for this site. Save and delete an old scan, then try again.' : 'That did not work: ' + (err.message || err), null, null, 9000);
 }
 
 /* ---------- state ---------- */
@@ -135,10 +135,10 @@ async function drawHome() {
   if (q && !rows.length) rows.push(el('li', { className: 'note', textContent: 'Nothing found. Text can only be searched after you use Read text on a scan.' }));
   list.replaceChildren(...rows); $('#homebar').hidden = !docs.length; $('#empty').hidden = !!docs.length;
   const e = navigator.storage?.estimate && await navigator.storage.estimate().catch(() => null);
-  $('#space').textContent = docs.length && e?.quota ? `Using ${size(e.usage)} on this phone. About ${size(e.quota - e.usage)} is free for more scans.` : '';
+  $('#space').textContent = docs.length && e?.quota ? `Using ${size(e.usage)} on this device. About ${size(e.quota - e.usage)} is free for more scans.` : '';
 }
 function askDelete(d) {
-  sheet(el('h2', { textContent: `Delete “${d.name}”?` }), el('p', { textContent: `${count(d.order.length, 'page')} will be removed from this phone for good.` }),
+  sheet(el('h2', { textContent: `Delete “${d.name}”?` }), el('p', { textContent: `${count(d.order.length, 'page')} will be removed from this device for good.` }),
     el('div', { className: 'acts' }, el('button', { className: 'do', textContent: 'Delete scan', onclick: async () => {
       $('#sheet').close(); docs = docs.filter(x => x !== d); if (doc === d) doc = null;
       await Store.del('docs', d.id); for (const p of await Store.pagesOf(d.id)) await Store.dropPage(p.id); drawHome();
@@ -390,7 +390,7 @@ async function readPage(p, langs, say) {
 async function readAll(ps, langs) {
   await ready(ps); ocrBusy = true; ocrStop = false; let lock = null; try { lock = await navigator.wakeLock?.request('screen'); } catch {}
   const label = el('p', { role: 'status' }), bar = el('progress', { max: ps.length, value: 0 });
-  sheet(el('h2', { textContent: 'Reading text' }), label, bar, el('p', { className: 'note', textContent: 'Keep this page open. It all happens on your phone.' }), el('div', { className: 'acts' }, el('button', { textContent: 'Stop', onclick: () => $('#sheet').close() }))).onclose = () => { ocrStop = true; };
+  sheet(el('h2', { textContent: 'Reading text' }), label, bar, el('p', { className: 'note', textContent: 'Keep this page open. The text is read on your device and is not sent anywhere.' }), el('div', { className: 'acts' }, el('button', { textContent: 'Stop', onclick: () => $('#sheet').close() }))).onclose = () => { ocrStop = true; };
   try {
     for (let i = 0; i < ps.length && !ocrStop; i++) {
       const say = t => { label.textContent = t; }; ocrTick = v => { bar.value = i + v; };
@@ -459,10 +459,23 @@ function offer(blob, filename) {
   const TYPES = { pdf: 'application/pdf', jpg: 'image/jpeg', txt: 'text/plain', zip: 'application/zip', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
   const f = new File([blob], filename, { type: TYPES[filename.split('.').pop()] }); let can = false; try { can = !!navigator.canShare?.({ files: [f] }); } catch {}
   sheet(el('h2', { textContent: 'Your file is ready' }), el('p', { textContent: `${filename}, ${size(blob.size)}` }), el('div', { className: 'acts' },
-    el('button', { className: 'do', textContent: 'Save to phone', onclick: () => { const u = URL.createObjectURL(f), a = el('a', { href: u, download: filename }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 120000); toast('Saved. Look in your Downloads.', null, null, 3500); } }),
-    can ? el('button', { textContent: 'Share (WhatsApp, email…)', onclick: async () => { try { await navigator.share({ files: [f], title: filename }); } catch (e) { if (e.name !== 'AbortError') toast('This phone could not share the file. Save it, then share it from Downloads.'); } } }) : null,
+    el('button', { className: 'do', textContent: 'Save to this device', onclick: () => { const u = URL.createObjectURL(f), a = el('a', { href: u, download: filename }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 120000); toast('Saved. Look in your Downloads.', null, null, 3500); } }),
+    can ? el('button', { textContent: 'Share (WhatsApp, email…)', onclick: async () => { try { await navigator.share({ files: [f], title: filename }); } catch (e) { if (e.name !== 'AbortError') toast('This device could not share the file. Save it, then share it from Downloads.'); } } }) : null,
     el('button', { textContent: 'Close', onclick: () => $('#sheet').close() })));
 }
+
+/* ---------- disclaimer ---------- */
+const TERMS = [
+  ['Kept only on your device', 'Your photos, scanned pages, the text read from them and the files you make are processed and stored in this browser, on the phone, laptop or desktop you are using. TRIVISTA Scan has no scan server and no accounts. We do not receive, copy, see or keep your scans.'],
+  ['No tracking', 'This app has no advertising, no analytics and no cookies. It remembers your settings, such as language and page size, only in this browser.'],
+  ['What does use the internet', 'Your browser downloads the app, the text reader and the language files from GitHub Pages, which hosts this site. Like any web host, GitHub may record visitor details such as your IP address. Your scans are not part of that.'],
+  ['When you share or save', 'If you share a file, it goes to the app or person you choose, and their rules apply. If you save it in a folder that your device backs up, such as to a cloud drive, that backup will hold a copy.'],
+  ['You are responsible for your copies', 'We hold no backup. Scans are lost if you clear this site’s browser data, remove the browser, use a private window, or lose or reset the device. A browser may also clear them when the device is very full. Save important pages as PDF and keep your own copy.'],
+  ['Shared computers', 'Anyone who can use this browser on this device can open your scans. On a shared computer, save your file and then delete the scan here.'],
+  ['Check the result', 'Automatic crop, finger removal, clean-up and text reading can make mistakes. Compare important pages with the original before you rely on them. The app is free and comes without any guarantee. Scan only what you have the right to copy.']
+];
+const showTerms = () => sheet(el('h2', { textContent: 'Privacy and disclaimer' }), el('div', { className: 'terms' }, ...TERMS.flatMap(([h, t]) => [el('h3', { textContent: h }), el('p', { textContent: t })])),
+  el('div', { className: 'acts' }, el('button', { className: 'do', textContent: 'Close', onclick: () => $('#sheet').close() })));
 
 /* ---------- getting around ---------- */
 const go = h => { location.hash = h; };
@@ -492,6 +505,7 @@ async function takeFiles(list, m = 'page') {
   navigator.storage?.persist?.(); await addPhotos(imgs, { mode: m, d });
 }
 const acts = {
+  privacy: showTerms,
   home: () => go(''), scan: () => { navigator.storage?.persist?.(); go('camera'); }, import: () => $('#files').click(),
   sample: async () => takeFiles([new File([await (await fetch('sample.jpg')).blob()], 'sample.jpg', { type: 'image/jpeg' })]),
   pick: () => { picking = !picking; moving = false; picked.clear(); drawDoc(); },
