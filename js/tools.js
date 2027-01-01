@@ -1,7 +1,7 @@
 /* Saving, PDF tools, watermark, page numbers, settings and backup. */
 'use strict';
 const Tools = (() => {
-  const A = () => window.App, shut = () => A().$('#sheet').close(), VERSION = '3.2';
+  const A = () => window.App, shut = () => A().$('#sheet').close(), VERSION = '3.3';
   const btn = (t, f, o) => A().el('button', { textContent: t, onclick: f, ...o }), h3 = t => A().el('h3', { textContent: t }), p = (t, c = '') => A().el('p', { textContent: t, className: c }), acts = (...k) => A().el('div', { className: 'acts' }, ...k), h2 = t => A().el('h2', { textContent: t });
   const field = (ph, o) => A().el('input', { className: 'field', placeholder: ph, 'aria-label': ph, ...o }), check = (t, on, f) => A().el('label', { className: 'check' }, A().el('input', { type: 'checkbox', checked: on, onchange() { f(this.checked); } }), t);
   const slide = (t, min, max, v, f) => A().el('label', { className: 'slide' }, t, A().el('input', { type: 'range', min, max, value: v, oninput() { f(+this.value); } }));
@@ -204,7 +204,7 @@ const Tools = (() => {
       part('Backup', p('Put all your files in one backup file and keep it where you choose. Nothing is sent by the app.', 'note'), check('Include my saved signatures', false, v => { withSigs = v; }), acts(btn('Make a backup', () => backup(withSigs).catch(A().failed), { className: 'do' }), btn('Bring back a backup', () => pickFile('.trivista,application/octet-stream,application/zip', false, ([f]) => restore(f))))),
       part('Use without internet', p('The app opens without internet by itself. This also gets the text reader for your chosen languages and the PDF tools, about 20 MB.', 'note'), acts(btn('Get everything now', e => offline(e.target)))),
       part('Privacy', p('Your files stay on this device. We do not upload, copy or keep them.'), acts(btn('Read the full disclaimer', A().showTerms))),
-      part('About', el('img', { className: 'mark', src: 'mark.svg', alt: '', width: 56, height: 56 }), p(`TRIVISTA Scan ${VERSION}`), p('A product of TRIUMPH'), p('Credits: SSTECH SALEM COMMERCIAL PRIVATE LIMITED', 'note'), el('p', {}, 'Contact: ', A().mail()), el('p', { className: 'note' }, el('a', { href: 'https://github.com/triumphgcsp/TRIVISTAscan', textContent: 'Source code' }), ' and ', el('a', { href: 'https://github.com/triumphgcsp/TRIVISTAscan/blob/main/THIRD_PARTY.md', textContent: 'open source parts used' }))));
+      part('About', el('img', { className: 'mark', src: 'mark.svg', alt: '', width: 56, height: 56 }), p(`TRIVISTA Scan ${VERSION}`), p('A product of TRIUMPHGCSP'), p('Credits: SSTECH SALEM COMMERCIAL PRIVATE LIMITED', 'note'), el('p', {}, 'Contact: ', A().mail()), el('p', { className: 'note' }, el('a', { href: 'https://github.com/triumphgcsp/TRIVISTAscan', textContent: 'Source code' }), ' and ', el('a', { href: 'https://github.com/triumphgcsp/TRIVISTAscan/blob/main/THIRD_PARTY.md', textContent: 'open source parts used' }))));
   }
   return { save, watermark, numbers, settings, theme, start, more, makePDF, flatten };
 })();
