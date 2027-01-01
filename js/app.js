@@ -90,7 +90,7 @@ async function render(p, d = doc) {
     r = await work('render', { blob, quad, bend, turns, filter, bright, contrast, strokes, fingers, edges }); r.text = null;
   }
   await Store.put('blobs', r.page, p.id + ':p');
-  Object.assign(p, { w: r.w, h: r.h, thumb: r.thumb, hidden: r.hidden, text: r.text, face: null }); if (p.src) Object.assign(p, { photo: r.photo, dull: r.dull });
+  Object.assign(p, { w: r.w, h: r.h, thumb: r.thumb, hidden: r.hidden, text: r.text, face: null }); if (p.src) Object.assign(p, { photo: r.photo, dull: r.dull, seen: 2 });
   if (p.items?.length) p.face = await faceOf(p);
   await savePage(p); if (d === doc) tile(p);
   if (cur === p) await showBig();
@@ -105,9 +105,9 @@ async function faceOf(p) {
 const face = async p => { try { p.face = await faceOf(p); await savePage(p); if (doc && p.doc === doc.id) tile(p); } catch (e) { failed(e); } };
 const turnPage = p => setPage(p, { turns: p.turns + 1, items: Items.turn(p.items), manual: true });
 /* finds the paper again on pages that are already here. Pages changed by hand, whole photos and book halves stay as they are */
-const FIT = 3, canFit = p => !p.src && (p.fingers || p.was) && !p.manual && !p.half && !p.strokes?.length && !p.items?.length && !p.card;
-// pages from an older version: version 2 already had the right crop and only needs its edges cleaned
-const stale = p => !p.src && p.fit !== FIT && ((p.fit !== 2 && canFit(p)) || (p.fingers && p.filter !== 'photo' && p.filter !== 'board'));
+const FIT = 4, canFit = p => !p.src && (p.fingers || p.was) && !p.manual && !p.half && !p.strokes?.length && !p.items?.length && !p.card;
+// pages from an older version: from 2 on the crop was right and only the cleaning is done again
+const stale = p => !p.src && p.fit !== FIT && ((!(p.fit >= 2) && canFit(p)) || ((p.fingers || p.edges) && p.filter !== 'photo' && p.filter !== 'board'));
 /* draws a page again in the same place, so the words read from it still fit */
 const redo = async (p, d) => { const t = p.text; await render(p, d); if (t) { p.text = t; await savePage(p); } };
 async function fitAgain(ps, upgrade, quiet) {
@@ -117,7 +117,7 @@ async function fitAgain(ps, upgrade, quiet) {
   const twin = p => { const i = ps.indexOf(p), s = sizes.get(p.id); return s && [ps[i - 1], ps[i + 1]].some(q => q && sizes.get(q.id) === s); }; // two halves of one book photo
   for (const p of ps) {
     if (upgrade && p.fit === FIT) continue;
-    if (!canFit(p) || twin(p) || (upgrade && p.fit === 2)) { if (upgrade && stale(p)) { again++; await queue(async () => { info(`Fixing page ${++n} of ${ps.length - left}`); p.fit = FIT; await redo(p, d); }).catch(failed); continue; } left++; if (!p.src && p.fit !== FIT) { p.fit = FIT; await savePage(p); } continue; }
+    if (!canFit(p) || twin(p) || (upgrade && p.fit >= 2)) { if (upgrade && stale(p)) { again++; await queue(async () => { info(`Fixing page ${++n} of ${ps.length - left}`); p.fit = FIT; await redo(p, d); }).catch(failed); continue; } left++; if (!p.src && p.fit !== FIT) { p.fit = FIT; await savePage(p); } continue; }
     await queue(async () => {
       info(`Fixing page ${++n} of ${ps.length - left}`); const f = await work('find', { blob: await Store.get('blobs', p.id + ':o') });
       if (p.was && !f.found) { left++; n--; return; } // usually cropped already: no clear edge means leave it
@@ -171,8 +171,8 @@ const putBack = p => queue(async () => { Object.assign(p, { src: p.was, was: nul
 const grey = () => doc.order.map(i => pages.get(i)).filter(p => p?.src && p.photo && p.dull);
 /* PDFs opened with an older version: find out which pages are photos */
 function sortPDF(d) {
-  const ps = doc.order.map(i => pages.get(i)).filter(p => p?.src && p.w && p.photo === undefined); if (!ps.length) return;
-  for (const p of ps) queue(async () => { if (doc !== d) return; Object.assign(p, await Pdf.look(p).catch(() => ({ photo: 0, dull: false }))); await savePage(p); }); queue(() => { if (doc === d && !$('#doc').hidden) drawDoc(); });
+  const ps = doc.order.map(i => pages.get(i)).filter(p => p?.src && p.w && (p.photo === undefined || (p.photo === 0 && p.seen !== 2))); if (!ps.length) return;
+  for (const p of ps) queue(async () => { if (doc !== d) return; Object.assign(p, await Pdf.look(p).catch(() => ({ photo: 0, dull: false })), { seen: 2 }); await savePage(p); }); queue(() => { if (doc === d && !$('#doc').hidden) drawDoc(); });
 }
 
 /* a small file can claim to be a giant picture and use up all memory: its size is read from the first bytes, before it is opened */

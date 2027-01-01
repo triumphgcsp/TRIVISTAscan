@@ -31,16 +31,17 @@ const Pdf = (() => {
   /* is this page only a picture, such as a phone photo or a scan? Gives the picture's size along its long side, or 0 for a page with real text.
      Text that a scanner app hid behind the picture does not count */
   async function pictureSide(page) {
-    const V = await view(), O = V.OPS, { fnArray: F, argsArray: a } = await page.getOperatorList(), one = page.getViewport({ scale: 1 }), all = one.width * one.height, stack = []; let m = one.transform, mode = 0, area = 0, side = 0, words = 0;
+    const V = await view(), O = V.OPS, { fnArray: F, argsArray: a } = await page.getOperatorList(), one = page.getViewport({ scale: 1 }), all = one.width * one.height, stack = []; let m = one.transform, mode = 0, area = 0, side = 0, words = 0, many = false; // words: visible letters
     for (let i = 0; i < F.length; i++) {
       const f = F[i], g = a[i];
       if (f === O.save) stack.push([m, mode]); else if (f === O.restore) { if (stack.length) [m, mode] = stack.pop(); } else if (f === O.transform) m = V.Util.transform(m, g);
       else if (f === O.paintFormXObjectBegin) { stack.push([m, mode]); if (g?.[0]) m = V.Util.transform(m, g[0]); } else if (f === O.paintFormXObjectEnd) { if (stack.length) [m, mode] = stack.pop(); }
       else if (f === O.setTextRenderingMode) mode = g[0];
-      else if (f === O.showText || f === O.showSpacedText || f === O.nextLineShowText) { if (mode !== 3 && mode !== 7) words++; }
+      else if (f === O.showText || f === O.showSpacedText || f === O.nextLineShowText) { if (mode !== 3 && mode !== 7) words += Array.isArray(g.at(-1)) ? g.at(-1).filter(x => x && typeof x === 'object' && x.unicode?.trim()).length : 1; }
+      else if (f === O.paintImageXObjectRepeat || f === O.paintInlineImageXObjectGroup || f === O.paintImageMaskXObject || f === O.paintImageMaskXObjectGroup || f === O.paintImageMaskXObjectRepeat) many = true; // pictures sent in pieces
       else if (f === O.paintImageXObject || f === O.paintInlineImageXObject) { const w = g[1] || g[0]?.width, h = g[2] || g[0]?.height, W = Math.hypot(m[0], m[1]), H = Math.hypot(m[2], m[3]); area += Math.min(all, W * H); if (w && W > one.width * 0.3) side = Math.max(side, Math.max(w / W, h / H) * Math.max(one.width, one.height)); }
     }
-    return area > all * 0.7 && words < 4 && side > 300 ? Math.round(side) : 0;
+    return (area > all * 0.7 && words < 80) || ((area > all * 0.25 || many) && words < 12) ? Math.round(side > 300 ? side : 2600) : 0; // a line such as Scanned with is not a document's text
   }
   /* paper that is not white yet: grey, beige or in shadow. Colour pictures of other things do not count */
   function isDull(c) {

@@ -1,7 +1,7 @@
 /* Saving, PDF tools, watermark, page numbers, settings and backup. */
 'use strict';
 const Tools = (() => {
-  const A = () => window.App, shut = () => A().$('#sheet').close(), VERSION = '4.1';
+  const A = () => window.App, shut = () => A().$('#sheet').close(), VERSION = '4.2';
   const btn = (t, f, o) => A().el('button', { textContent: t, onclick: f, ...o }), h3 = t => A().el('h3', { textContent: t }), p = (t, c = '') => A().el('p', { textContent: t, className: c }), acts = (...k) => A().el('div', { className: 'acts' }, ...k), h2 = t => A().el('h2', { textContent: t });
   const field = (ph, o) => A().el('input', { className: 'field', placeholder: ph, 'aria-label': ph, ...o }), check = (t, on, f) => A().el('label', { className: 'check' }, A().el('input', { type: 'checkbox', checked: on, onchange() { f(this.checked); } }), t);
   const slide = (t, min, max, v, f) => A().el('label', { className: 'slide' }, t, A().el('input', { type: 'range', min, max, value: v, oninput() { f(+this.value); } }));

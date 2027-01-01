@@ -616,6 +616,16 @@ function splitBook(src, quad) {
 }
 
 /* ---------- clean-up ---------- */
+/* a curve for each picture on the page: its darkest and lightest parts are spread out, and a dark one is made lighter */
+function tones(im, P) {
+  const { width: w, height: h, data: d } = im, hist = Array.from({ length: P.zones + 1 }, () => new Uint32Array(256)), step = Math.max(2, Math.round(Math.max(w, h) / 700));
+  for (let y = 0; y < h; y += step) for (let x = 0; x < w; x += step) { const c = Math.min(P.gh - 1, y / P.cell | 0) * P.gw + Math.min(P.gw - 1, x / P.cell | 0), z = P.zone[c]; if (!z || !P.core[c]) continue; const i = (y * w + x) * 4; hist[z][Math.min(255, (d[i] * 0.3 * 240 / Math.max(24, P.g[0][c]) + d[i + 1] * 0.59 * 240 / Math.max(24, P.g[1][c]) + d[i + 2] * 0.11 * 240 / Math.max(24, P.g[2][c]))) | 0]++; }
+  return hist.map(H => {
+    const all = H.reduce((a, b) => a + b, 0), at = f => { let s = 0; for (let i = 0; i < 256; i++) if ((s += H[i]) >= all * f) return i; return 255; }, c = new Float32Array(256); if (all < 30) { for (let i = 0; i < 256; i++) c[i] = Math.min(255, i * 1.06); return c; }
+    const lo = Math.min(at(0.01) * 0.85, 70), hi = Math.max(at(0.985), lo + 95), mid = clamp((at(0.5) - lo) / (hi - lo), 0.05, 0.95), goal = P.full ? 0.58 : 0.68, y = mid < goal ? Math.max(0.5, Math.log(goal) / Math.log(mid)) : 1;
+    for (let i = 0; i < 256; i++) c[i] = 255 * Math.pow(clamp((i - lo) / (hi - lo), 0, 1), y); return c;
+  });
+}
 /* estimates the colour of the bare paper across the page, so shadows can be divided out */
 function paper(im) {
   const { width: w, height: h, data: d } = im, cell = Math.max(8, Math.round(Math.max(w, h) / 48));
@@ -638,6 +648,24 @@ function paper(im) {
     g[0][k] = r / m; g[1][k] = gg / m; g[2][k] = b / m; lum[k] = (r * 0.3 + gg * 0.59 + b * 0.11) / m;
   }
   // cells much darker than their surroundings are pictures or heavy print: borrow the paper colour nearby
+  // a page that is one big picture, such as a printed photo, has light and dark parts side by side everywhere. Paper with writing does not
+  const soft0 = blur(lum, gw, gh, 2); let rough = 0; for (let i = 0; i < n; i++) rough += Math.abs(lum[i] / (soft0[i] + 1) - 1) > 0.1 ? 1 : 0;
+  if (rough > n * 0.28) {
+    const by = [...lum.keys()].sort((a, b) => lum[b] - lum[a]).slice(Math.floor(n * 0.01), Math.ceil(n * 0.08)).filter(i => Math.max(g[0][i], g[1][i], g[2][i]) - Math.min(g[0][i], g[1][i], g[2][i]) < 45), one = c => { const v = by.map(i => g[c][i]).sort((a, b) => a - b); return v[v.length >> 1] || 240; };
+    return { g: g.map((_, c) => new Float32Array(n).fill(one(c))), gw, gh, cell, art: new Float32Array(n).fill(1), core: new Uint8Array(n).fill(1), zone: new Uint8Array(n).fill(1), zones: 1, full: true };
+  }
+  // dark copies of cards and small pictures: a block with a sharp edge, far darker than the paper right around it. A shadow fades out instead
+  const block = new Uint8Array(n); {
+    const wideMax = spread(lum, gw, gh, 9, false), low = new Uint8Array(n), seen = new Uint8Array(n); for (let i = 0; i < n; i++) low[i] = lum[i] < wideMax[i] * 0.66 ? 1 : 0;
+    for (let i = 0; i < n; i++) {
+      if (!low[i] || seen[i]) continue; const q = [i]; seen[i] = 1; let x0 = gw, x1 = 0, y0 = gh, y1 = 0;
+      for (let k = 0; k < q.length; k++) { const j = q[k], x = j % gw, y = (j / gw) | 0; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); for (const [X, Y] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]]) if (X >= 0 && Y >= 0 && X < gw && Y < gh) { const t = Y * gw + X; if (low[t] && !seen[t]) { seen[t] = 1; q.push(t); } } }
+      const W = x1 - x0 + 1, H = y1 - y0 + 1; if (q.length < 14 || Math.min(W, H) < 4 || q.length < W * H * 0.55 || x0 < 1 || y0 < 1 || x1 > gw - 2 || y1 > gh - 2) continue;
+      const mid = a => a.sort((p, r) => p - r)[a.length >> 1], ring = []; for (let y = Math.max(0, y0 - 2); y <= Math.min(gh - 1, y1 + 2); y++) for (let x = Math.max(0, x0 - 2); x <= Math.min(gw - 1, x1 + 2); x++) if ((x < x0 || x > x1 || y < y0 || y > y1) && !low[y * gw + x]) ring.push(lum[y * gw + x]);
+      const rim = []; for (const j of q) { const x = j % gw, y = (j / gw) | 0; if (x - x0 < 2 || x1 - x < 2 || y - y0 < 2 || y1 - y < 2) rim.push(lum[j]); }
+      if (ring.length < 8 || mid(rim) > mid(ring) * 0.62) continue; for (let y = y0 - 1; y <= y1 + 1; y++) for (let x = x0 - 1; x <= x1 + 1; x++) block[y * gw + x] = 1;
+    }
+  }
   const from = new Int32Array(n), R = 6;
   for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
     let best = y * gw + x, bv = lum[best];
@@ -656,15 +684,21 @@ function paper(im) {
   for (let i = 0; i < n; i++) known[i] = Math.abs(red[i] - r0) < 0.026 && Math.abs(blue[i] - b0) < 0.026 ? 1 : 0;
   // a picture has patches in the paper's own tint: what lies between its colours belongs to it
   const near = (m, v, R) => { const o = new Uint8Array(n); for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) for (let Y = Math.max(0, y - R); Y <= Math.min(gh - 1, y + R) && !o[y * gw + x]; Y++) for (let X = Math.max(0, x - R); X <= Math.min(gw - 1, x + R); X++) if (m[Y * gw + X] === v) { o[y * gw + x] = 1; break; } return o; };
+  for (let i = 0; i < n; i++) if (block[i]) known[i] = 0;
   const wide = near(known, 0, 3), back = near(wide, 0, 3); for (let i = 0; i < n; i++) { if (!back[i]) known[i] = 0; few += known[i]; }
-  if (few < n * 0.45) known.fill(1);
+  if (few < n * 0.45) { known.fill(1); few = 0; for (let i = 0; i < n; i++) { if (block[i]) known[i] = 0; few += known[i]; } }
   g = g.map(c => {
-    const o = new Float32Array(n), ok = Uint8Array.from(known); for (let i = 0; i < n; i++) o[i] = c[known[from[i]] || few < n * 0.45 ? from[i] : i];
+    const o = new Float32Array(n), ok = Uint8Array.from(known); for (let i = 0; i < n; i++) o[i] = c[known[from[i]] ? from[i] : i];
     for (let left = 1, guard = 0; left && guard < 99; guard++) { left = 0; const was = Uint8Array.from(ok); for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) { const i = y * gw + x; if (was[i]) continue; let t = 0, m = 0; for (let Y = Math.max(0, y - 2); Y <= Math.min(gh - 1, y + 2); Y++) for (let X = Math.max(0, x - 2); X <= Math.min(gw - 1, x + 2); X++) if (was[Y * gw + X]) { t += o[Y * gw + X]; m++; } if (m) { o[i] = t / m; ok[i] = 1; } else left++; } }
     return blur(blur(o, gw, gh, 1), gw, gh, 1);
   });
   const art = Float32Array.from(near(near(known, 1, 3), 0, 3)); // only wide ones: a strip of table beside the sheet is not a picture
-  return { g, gw, gh, cell, art: few < n ? blur(art, gw, gh, 1) : null }; // art: where the page is a printed picture
+  for (let i = 0; i < n; i++) if (block[i]) art[i] = 1;
+  // each picture on the page gets its own number, so each is lightened by what it needs
+  const big = near(Uint8Array.from(art), 1, 1), zone = new Uint8Array(n); let zones = 0;
+  for (let i = 0; i < n; i++) { if (!big[i] || zone[i] || zones > 200) continue; const q = [i]; zone[i] = ++zones; for (let k = 0; k < q.length; k++) { const x = q[k] % gw, y = (q[k] / gw) | 0; for (const [X, Y] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]]) if (X >= 0 && Y >= 0 && X < gw && Y < gh && big[Y * gw + X] && !zone[Y * gw + X]) { zone[Y * gw + X] = zones; q.push(Y * gw + X); } } }
+  const rimmed = near(big, 0, 2), core = rimmed.map((v, i) => big[i] && !v ? 1 : 0);
+  return { core, g, gw, gh, cell, art: zones ? blur(Float32Array.from(big), gw, gh, 1) : null, zone, zones }; // art: where the page is a printed picture
 }
 
 function clean(im, filter, bright, contrast) {
@@ -678,7 +712,7 @@ function clean(im, filter, bright, contrast) {
     if (filter !== 'photo' && filter !== 'bw') v = 255 * Math.pow(clamp(v / 255, 0, 1), 1.3); // firmer ink
     lut[i] = (v - 128) * k + 128 + bright * 1.6;
   }
-  const row = new Float32Array(w * 3), art = P && filter === 'auto' && P.art, soft = new Float32Array(w);
+  const row = new Float32Array(w * 3), art = P && P.art, soft = new Float32Array(w), T = art && tones(im, P);
   for (let y = 0, i = 0; y < h; y++) {
     if (flat) {
       const { g, gw, gh, cell } = P, fy = clamp((y + 0.5) / cell - 0.5, 0, gh - 1), y0 = fy | 0, y1 = Math.min(gh - 1, y0 + 1), ty = fy - y0;
@@ -694,15 +728,17 @@ function clean(im, filter, bright, contrast) {
     for (let x = 0; x < w; x++, i += 4) {
       let r = d[i], g = d[i + 1], b = d[i + 2];
       if (flat) { r = Math.min(255, r * row[x * 3]); g = Math.min(255, g * row[x * 3 + 1]); b = Math.min(255, b * row[x * 3 + 2]); }
+      let light = -1, t = 0; if (art && soft[x] > 0.02) { const z = P.zone[Math.min(P.gh - 1, y / P.cell | 0) * P.gw + Math.min(P.gw - 1, x / P.cell | 0)]; if (z) { light = T[z][Math.min(255, r * 0.3 + g * 0.59 + b * 0.11) | 0]; t = Math.min(1, soft[x] * 1.3); } }
       if (filter === 'grey' || filter === 'bw') {
-        d[i] = d[i + 1] = d[i + 2] = lut[(r * 0.3 + g * 0.59 + b * 0.11) | 0];
+        const m = r * 0.3 + g * 0.59 + b * 0.11; d[i] = d[i + 1] = d[i + 2] = filter === 'bw' ? lut[Math.min(255, t ? m + (light - m) * t : m) | 0] : t ? lut[m | 0] * (1 - t) + light * t : lut[m | 0];
       } else {
+        const r0 = r, g0 = g, b0 = b;
         if (filter === 'auto' || filter === 'board') { // keep inks and stamps lively
-          const s = filter === 'board' ? 1.7 : 1.2 - soft[x] * 0.35, m = r * 0.3 + g * 0.59 + b * 0.11;
+          const s = filter === 'board' ? 1.7 : 1.2, m = r * 0.3 + g * 0.59 + b * 0.11;
           r = clamp(m + (r - m) * s, 0, 255); g = clamp(m + (g - m) * s, 0, 255); b = clamp(m + (b - m) * s, 0, 255);
         }
         d[i] = lut[r | 0]; d[i + 1] = lut[g | 0]; d[i + 2] = lut[b | 0];
-        if (soft[x] > 0.02) { const t = soft[x] * 0.75, up = 1.06; d[i] += (r * up - d[i]) * t; d[i + 1] += (g * up - d[i + 1]) * t; d[i + 2] += (b * up - d[i + 2]) * t; } // printed pictures keep their own soft colours
+if (t) { const k = light / Math.max(8, r0 * 0.3 + g0 * 0.59 + b0 * 0.11), put = (o, v) => { d[i + o] += (Math.min(255, light + (v * k - light) * 1.05) - d[i + o]) * t; }; put(0, r0); put(1, g0); put(2, b0); } // printed pictures keep their own colours, only lighter
       }
     }
   }
