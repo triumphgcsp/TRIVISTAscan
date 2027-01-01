@@ -16,9 +16,37 @@ const Safe = (() => {
   /* ---------- the app lock ---------- */
   /* a random key locks the files; the password locks that key */
   async function make(pw) { const fresh = await C.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']), lock = await wrap(pw, fresh); key = await C.importKey('raw', await C.exportKey('raw', fresh), 'AES-GCM', true, ['encrypt', 'decrypt']); return lock; }
-  async function wrap(pw, k) { const salt = rnd(16), iv = rnd(12); return { v: 1, rounds: ROUNDS, salt, iv, key: new Uint8Array(await C.wrapKey('raw', k, await fromPassword(pw, salt, ROUNDS, ['wrapKey']), { name: 'AES-GCM', iv })) }; }
-  async function unlock(lock, pw) { try { key = await C.unwrapKey('raw', lock.key, await fromPassword(pw, lock.salt, lock.rounds, ['unwrapKey']), { name: 'AES-GCM', iv: lock.iv }, 'AES-GCM', true, ['encrypt', 'decrypt']); return true; } catch { return false; } }
-  const rewrap = pw => wrap(pw, key);
+  /* with a second step the lock needs both the password and a secret that only this phone's fingerprint, face or screen lock can release */
+  async function both(pw, salt, rounds, extra, use) {
+    if (!extra) return fromPassword(pw, salt, rounds, use); const base = await C.importKey('raw', enc.encode(pw.normalize('NFC')), 'PBKDF2', false, ['deriveBits']), a = new Uint8Array(await C.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: rounds }, base, 256)), mix = new Uint8Array(64); mix.set(a); mix.set(extra, 32);
+    return C.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt, info: enc.encode('trivista second step') }, await C.importKey('raw', mix, 'HKDF', false, ['deriveKey']), { name: 'AES-GCM', length: 256 }, false, use);
+  }
+  async function wrap(pw, k, extra) { const salt = rnd(16), iv = rnd(12); return { v: 1, rounds: ROUNDS, salt, iv, key: new Uint8Array(await C.wrapKey('raw', k, await both(pw, salt, ROUNDS, extra, ['wrapKey']), { name: 'AES-GCM', iv })) }; }
+  const unwrap = async (lock, pw, extra) => C.unwrapKey('raw', lock.key, await both(pw, lock.salt, lock.rounds, extra, ['unwrapKey']), { name: 'AES-GCM', iv: lock.iv }, 'AES-GCM', true, ['encrypt', 'decrypt']);
+  let extra = null; // the second secret, while the app is open
+  /* true, false for a wrong password, 'finger' when the second step was not done */
+  async function unlock(lock, pw) { let x = null; if (lock.second) { try { x = await touch(lock.second); } catch (e) { console.warn(e.name + ' ' + e.message); return 'finger'; } } try { key = await unwrap(lock, pw, x); extra = x; return true; } catch { return false; } }
+  /* a new password; the recovery code and the second step stay */
+  const rewrap = async (pw, lock) => ({ ...await wrap(pw, key, lock?.second ? extra : null), ...(lock?.second ? { second: lock.second } : {}), ...(lock?.rec ? { rec: lock.rec } : {}) });
+
+  const fingers = async () => { try { return !!self.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(); } catch { return false; } };
+  async function touch(s) {
+    const r = await navigator.credentials.get({ publicKey: { challenge: rnd(32), allowCredentials: [{ type: 'public-key', id: s.id, transports: ['internal'] }], userVerification: 'required', timeout: 60000, extensions: { prf: { eval: { first: s.salt } } } } }), o = r?.getClientExtensionResults().prf?.results?.first; if (!o) throw new Error('no secret'); return new Uint8Array(o);
+  }
+  async function addSecond(pw, lock) {
+    const salt = rnd(32), c = await navigator.credentials.create({ publicKey: { challenge: rnd(32), rp: { name: 'TRIVISTA Scan' }, user: { id: rnd(16), name: 'App lock', displayName: 'TRIVISTA Scan app lock' }, pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }], authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' }, timeout: 60000, extensions: { prf: { eval: { first: salt } } } } });
+    if (!c?.getClientExtensionResults().prf?.enabled) throw new Error('this phone or browser cannot lock files with a fingerprint yet. The password still protects them'); const second = { id: new Uint8Array(c.rawId), salt }, x = await touch(second), next = { ...await wrap(pw, key, x), second, rec: lock.rec }; await unwrap(next, pw, x); extra = x; return next; // tried once before it is trusted
+  }
+  const dropSecond = async (pw, lock) => { const n = { ...await wrap(pw, key), ...(lock.rec ? { rec: lock.rec } : {}) }; extra = null; return n; };
+
+  /* a code for paper: 25 letters and numbers, far too many to guess. It opens the files without the password */
+  const ABC = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', plainCode = c => c.toUpperCase().replace(/[^A-Z2-9]/g, '');
+  const newCode = () => [...rnd(25)].map(x => ABC[x & 31]).join('').replace(/.{5}(?=.)/g, '$&-');
+  const recovery = async code => wrap(plainCode(code), key);
+  async function useCode(lock, code) { try { key = await unwrap(lock.rec, plainCode(code)); return true; } catch { return false; } }
+
+  /* passwords that are guessed first */
+  const easy = pw => { const t = pw.toLowerCase(), up = [...t].filter((c, i) => i && Math.abs(t.charCodeAt(i) - t.charCodeAt(i - 1)) <= 1).length; return new Set(t).size < 5 || up > t.length * 0.6 || /^(\d{8}|[6-9]\d{9}|(0[1-9]|[12]\d|3[01])[\W_]?(0[1-9]|1[0-2])[\W_]?(19|20)\d\d)$/.test(t) || /(password|passw0rd|qwerty|asdfgh|iloveyou|welcome|trivista|triumph|sstech|abcd|admin|letmein)/.test(t); };
   /* locks any stored value, pictures inside it too. `where` ties it to its place, so stored pieces cannot be swapped */
   async function seal(v, where) {
     const blobs = [], pack = x => x instanceof Blob ? { $b: blobs.push(x) - 1, t: x.type, n: x.size } : ArrayBuffer.isView(x) || x instanceof ArrayBuffer ? { $b: blobs.push(new Blob([x])) - 1, n: x.byteLength, raw: 1 } : Array.isArray(x) ? x.map(pack) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).map(([k, y]) => [k, pack(y)])) : x;
@@ -49,5 +77,5 @@ const Safe = (() => {
     return new Blob(out);
   }
   const hash = async b => [...new Uint8Array(await C.digest('SHA-256', await b.arrayBuffer()))].map(x => x.toString(16).padStart(2, '0')).join('');
-  return { make, unlock, rewrap, seal, open, isSealed, lockFile, openFile, isLockedFile, hash, forget: () => { key = null; }, get on() { return !!key; } };
+  return { make, unlock, rewrap, fingers, addSecond, dropSecond, newCode, recovery, useCode, easy, seal, open, isSealed, lockFile, openFile, isLockedFile, hash, forget: () => { key = extra = null; }, get on() { return !!key; } };
 })();

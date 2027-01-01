@@ -36,6 +36,7 @@ The full disclaimer and terms of use are in the app, under Settings and at the f
 - Only this app's own address can supply code or receive connections. Text can never become page code, and the app refuses to run inside another site.
 - Every app file has a SHA-256 fingerprint. A file that was changed or half downloaded is refused and the last good version goes on working.
 - App lock (optional, in Settings) encrypts files on the device with AES-256-GCM. The key comes from the password with PBKDF2, 600,000 rounds, and is never stored.
+- A fingerprint step (optional, WebAuthn PRF) makes a stolen password useless alone. A recovery code for paper opens the files if the password is lost. Wrong tries bring a growing wait on the lock screen; someone who copies the stored data is held back only by the encryption.
 - Backups can have a password (same methods). A changed or cut-off backup is refused, and a backup never replaces a scan that is already there.
 - Limits: this cannot protect against a device that is itself infected, a stolen password, or someone who takes over the GitHub account that publishes the app. Turn on two-factor login there.
 
