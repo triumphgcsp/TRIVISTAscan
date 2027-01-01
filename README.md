@@ -2,7 +2,7 @@
 
 A free document scanner, PDF editor and signing app that runs in the browser. No account and no page limit. Every file is processed and kept on your own phone or computer.
 
-A product of TRIUMPHGCSP. Credits: SSTECH SALEM COMMERCIAL PRIVATE LIMITED. Contact: tamil@sstechsalem.com
+A product of TRIUMPHGCSP. Credits: SSTECH SALEM COMMERCIALS PRIVATE LIMITED. Contact: tamil@sstechsalem.com
 
 **Open it: https://triumphgcsp.github.io/TRIVISTAscan/**
 
