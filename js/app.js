@@ -107,7 +107,7 @@ const FIT = 3, canFit = p => !p.src && (p.fingers || p.was) && !p.manual && !p.h
 const stale = p => !p.src && p.fit !== FIT && ((p.fit !== 2 && canFit(p)) || (p.fingers && p.filter !== 'photo' && p.filter !== 'board'));
 /* draws a page again in the same place, so the words read from it still fit */
 const redo = async (p, d) => { const t = p.text; await render(p, d); if (t) { p.text = t; await savePage(p); } };
-async function fitAgain(ps, upgrade) {
+async function fitAgain(ps, upgrade, quiet) {
   const pdf = upgrade ? [] : ps.filter(p => p.src?.id && p.photo); if (pdf.length) await relook(pdf, null, true);
   const d = doc, old = []; let left = 0, look = 0, n = 0, again = 0; const sizes = new Map();
   for (const p of ps) if (!p.src) sizes.set(p.id, (await Store.get('blobs', p.id + ':o'))?.size);
@@ -122,6 +122,7 @@ async function fitAgain(ps, upgrade) {
       await render(p, d);
     }).catch(failed);
   }
+  if (quiet) return { done: old.map(x => x[0]), look };
   if (doc === d) drawDoc();
   const say = (old.length + again ? `${count(old.length + again, 'page')} fixed` : 'Nothing to fix') + (left ? `, ${left} left as ${left === 1 ? 'it was' : 'they were'}` : '') + '.' + (look ? ` Please look at the ${look === 1 ? 'page' : look + ' pages'} marked check crop.` : '');
   toast(say, old.length ? 'Undo' : null, () => old.forEach(([p, o]) => queue(async () => { Object.assign(p, o); await render(p, d); }).catch(failed)), 12000);
@@ -141,6 +142,27 @@ async function relook(ps, change, quiet) {
   }).catch(failed)); await Promise.all(jobs); if (doc === d) drawDoc(); if (quiet) return;
   if (!go.length) return toast(ps.length > 1 ? 'These pages are real PDF text, which is already clean and sharp.' : 'This page is real PDF text, which is already clean and sharp.', 'Change anyway', () => relook(ps, { ...ch, force: true }), 12000);
   toast(`${count(old.length, 'page')} changed` + (left ? `. ${left} ${left === 1 ? 'page is' : 'pages are'} real PDF text and stayed sharp as before` : '') + '.', 'Undo', () => { old.forEach(([p, o]) => queue(async () => { Object.assign(p, o); if (p.src) await Store.del('blobs', p.id + ':o'); await redo(p, d); if (o.text) { p.text = o.text; await savePage(p); } }).catch(failed)); queue(() => doc === d && drawDoc()); }, 15000);
+}
+/* does the whole job again on a file that is already here, from the photos kept with it. Work done by hand stays */
+function redoSheet(d) {
+  const n = d.order.length; if (!n) return toast('This file has no pages.'); let look = '', crop = true, name = !d.named || d.auto || plainName(d.name);
+  const check = (t, on, f) => el('label', { className: 'check' }, el('input', { type: 'checkbox', checked: on, onchange: e => f(e.target.checked) }), t);
+  sheet(el('h2', { textContent: 'Redo this file' }), el('p', { textContent: 'Does the work again from the photos already kept here. You do not need to scan again.' }),
+    check('Crop to the paper and turn upright', crop, v => { crop = v; }), check('Name from the title on the first page', name, v => { name = v; }), el('h3', { textContent: 'Look' }), chips([['', 'Keep as it is'], ...LOOKS], [''], v => { look = v; }),
+    el('p', { className: 'note', textContent: 'Grey photo pages in a PDF are cleaned too. Crops, erased marks, text and signatures that you made by hand stay.' }),
+    el('div', { className: 'acts' }, el('button', { className: 'do', textContent: `Redo ${count(n, 'page')}`, onclick: async () => { $('#sheet').close(); try { await openDoc(d); await redoAll(d, { look, crop, name }); } catch (e) { failed(e); } } }), el('button', { textContent: 'Cancel', onclick: () => $('#sheet').close() })));
+}
+async function openDoc(d) { if (location.hash === '#doc-' + d.id) return; await useDoc(d.id); const there = new Promise(r => addEventListener('hashchange', () => setTimeout(r, 200), { once: true })); go('doc-' + d.id); await there; }
+async function redoAll(d, { look, crop, name }) {
+  await chain; const ps = d.order.map(i => pages.get(i)).filter(p => p?.w), old = ps.map(p => [p, Object.fromEntries(KEEP.map(k => [k, p[k]]))]), was = { name: d.name, named: d.named }; let check = 0, n = 0;
+  const pdf = ps.filter(p => p.src && p.photo); if (pdf.length && look !== 'photo') await relook(pdf, look ? { filter: look } : null, true);
+  const scans = ps.filter(p => !p.src); if (look) for (const p of scans) p.filter = look;
+  let done = []; if (crop) { const r = await fitAgain(scans, false, true); done = r.done; check = r.look; }
+  const rest = scans.filter(p => !done.includes(p) && !pdf.includes(p)); await Promise.all(rest.map(p => queue(async () => { if (!d.order.includes(p.id)) return; info(`Cleaning page ${++n} of ${rest.length}`); p.fit = FIT; await redo(p, d); }).catch(failed)));
+  const left = ps.filter(p => p.src).length; let named = ''; if (name) { info('Reading the title'); await naming; named = await nameDoc(d, true, true).catch(e => { console.warn(e); return ''; }); }
+  if (doc === d) drawDoc();
+  toast(`${count(ps.length - left, 'page')} done again.` + (left ? ` ${count(left, 'page')} of real PDF text left as ${left === 1 ? 'it was' : 'they were'}.` : '') + (name && !named ? ' No clear title was found, so the name stays.' : '') + (check ? ` Please look at the ${check === 1 ? 'page' : check + ' pages'} marked check crop.` : ''), 'Undo', () => {
+    Object.assign(d, was); saveDoc(d).catch(failed); old.forEach(([p, o]) => queue(async () => { if (!p.src && !o.src && !KEEP.some(k => k !== 'text' && p[k] !== o[k])) return; Object.assign(p, o); if (p.src) await Store.del('blobs', p.id + ':o'); await redo(p, d); if (o.text) { p.text = o.text; await savePage(p); } }).catch(failed)); queue(() => doc === d && drawDoc()); }, 20000);
 }
 const putBack = p => queue(async () => { Object.assign(p, { src: p.was, was: null, filter: 'photo', quad: FULL(), bend: null, strokes: [], bright: 0, contrast: 0, edges: false, fingers: false, manual: false }); await Store.del('blobs', p.id + ':o'); await render(p); }).catch(failed);
 const grey = () => doc.order.map(i => pages.get(i)).filter(p => p?.src && p.photo && p.dull);
@@ -227,10 +249,11 @@ async function drawHome() {
 function docMenu(d) {
   const b = (t, f, o) => el('button', { textContent: t, onclick: f, ...o }), shut = () => $('#sheet').close();
   sheet(el('h2', { textContent: d.name }), el('div', { className: 'acts menu' },
-    b('Rename', async () => { const n = await ask('Rename', 'Name', 'text', d.name); if (n?.trim()) { d.name = n.trim(); d.named = true; await Store.put('docs', d); } drawHome(); if (doc === d) drawDoc(); }),
+    b('Redo crop, cleaning and name', () => { shut(); redoSheet(d); }),
+    b('Rename', async () => { const n = await ask('Rename', 'Name', 'text', d.name); if (n?.trim()) { d.name = n.trim(); d.named = true; d.auto = false; await Store.put('docs', d); } drawHome(); if (doc === d) drawDoc(); }),
     b(d.folder ? `Move out of or change folder (${d.folder})` : 'Put in a folder', () => folderSheet(d)),
     b(d.fav ? 'Remove from favourites' : 'Add to favourites', async () => { d.fav = !d.fav; await Store.put('docs', d); shut(); drawHome(); }),
-    b('Share', async () => { shut(); await useDoc(d.id); const there = new Promise(r => addEventListener('hashchange', () => setTimeout(r, 200), { once: true })); go('doc-' + d.id); await there; if (doc === d) Tools.share(); }),
+b('Share', async () => { shut(); await openDoc(d); Tools.share(); }),
     b('Make a copy', async () => { shut(); toast('Copying'); await copyInto(await newDoc(d.name + ' copy'), d); toast('Copied'); drawHome(); }),
     b('Delete', () => askDelete(d), { className: 'warn' })));
 }
@@ -552,20 +575,22 @@ function titleOf(lines) {
   return out.length >= 4 ? cleanName(out) : '';
 }
 /* reads only the upper part of the first page */
-async function readTop(p) {
+async function readTop(p, use = langs()) {
   if (p.text?.lines?.length) return p.text.lines;
-  const w = await getReader(langs(), () => {}), blob = await Store.get('blobs', p.id + ':p'); if (!blob) return [];
+  const w = await getReader(use, () => {}), blob = await Store.get('blobs', p.id + ':p'); if (!blob) return [];
   const b0 = await createImageBitmap(blob), c = el('canvas', { width: p.w, height: Math.round(p.h * 0.5) }); c.getContext('2d').drawImage(b0, 0, 0); b0.close(); const top = await new Promise(r => c.toBlob(r, 'image/png'));
-  const { data } = await w.recognize(top, {}, { text: false, blocks: true, hocr: false, tsv: false }), out = [];
-  for (const b of data.blocks || []) for (const g of b.paragraphs) for (const l of g.lines) { const ws = l.words.filter(o => o.text.trim() && o.confidence > 50); if (!ws.length || ws.reduce((s, o) => s + o.confidence, 0) / ws.length < 62) continue; out.push({ y0: l.bbox.y0 / p.h, y1: l.bbox.y1 / p.h, words: ws.map(o => ({ t: o.text, h: (o.bbox.y1 - o.bbox.y0) / p.h, x0: o.bbox.x0 / p.w, x1: o.bbox.x1 / p.w })) }); }
-  return out;
+  const { data } = await w.recognize(top, {}, { text: false, blocks: true, hocr: false, tsv: false }), out = []; let sure = 0, all = 0;
+  for (const b of data.blocks || []) for (const g of b.paragraphs) for (const l of g.lines) { for (const o of l.words) if (/[\p{L}\p{N}]/u.test(o.text)) { all += o.text.length; if (o.confidence > 65) sure += o.text.length; } const ws = l.words.filter(o => o.text.trim() && o.confidence > 50); if (!ws.length || ws.reduce((s, o) => s + o.confidence, 0) / ws.length < 62) continue; out.push({ y0: l.bbox.y0 / p.h, y1: l.bbox.y1 / p.h, words: ws.map(o => ({ t: o.text, h: (o.bbox.y1 - o.bbox.y0) / p.h, x0: o.bbox.x0 / p.w, x1: o.bbox.x1 / p.w })) }); }
+  if (all < 12 || sure > all * 0.6) return out;
+  // mostly unreadable: the page is probably in Tamil. If not, no name is better than a wrong one
+  return use.includes('tam') ? [] : readTop(p, [...use, 'tam']);
 }
-async function nameDoc(d, quiet) {
+async function nameDoc(d, quiet, force) {
   const id = d.order[0], p = id && await Store.get('pages', id), was = d.name; if (!p?.w) return ''; if (!quiet) toast('Reading the title on the first page', null, null, 60000);
-  const n = titleOf(await readTop(p)); d.tried = id + (p.was ? '+' : ''); if (quiet && (d.named || d.name !== was)) return ''; // a typed name always wins
+  const n = titleOf(await readTop(p)); d.tried = id + (p.was ? '+' : ''); if (quiet && ((d.named && !force) || d.name !== was)) return ''; // a typed name always wins
   if (!n) { await Store.put('docs', d); if (!quiet) toast('No clear title was found on the first page. You can type a name at the top.'); return ''; }
   let name = n, k = 2; while (docs.some(x => x !== d && x.name === name)) name = `${n} ${k++}`;
-  d.name = name; d.named = true; await Store.put('docs', d); if (doc === d && document.activeElement !== $('#docname')) $('#docname').value = name; if (!$('#home').hidden) drawHome(); if (!quiet) toast('Named from the first page. You can still change it.'); return name;
+  d.name = name; d.named = d.auto = true; await Store.put('docs', d); if (doc === d && document.activeElement !== $('#docname')) $('#docname').value = name; if (!$('#home').hidden) drawHome(); if (!quiet) toast('Named from the first page. You can still change it.'); return name;
 }
 /* in the background, once the pages are ready, and only while the name is still a plain one. Gives the new name, or '' */
 function nameSoon(d) {
@@ -676,7 +701,7 @@ const openTab = t => { if (!doc.order.length) return; wantTab = t; go('page-' + 
 document.addEventListener('click', e => { const b = e.target.closest('[data-do],[data-mode],[data-tool]'); if (!b) return; if (b.dataset.mode) return setMode(b.dataset.mode); if (b.dataset.tool) return Promise.resolve(Tools.start(b.dataset.tool)).catch(failed); Promise.resolve().then(acts[b.dataset.do]).catch(failed); });
 $('#files').onchange = e => { const l = [...e.target.files]; e.target.value = ''; takeFiles(l).catch(failed); };
 $('#snap').onchange = e => { const l = [...e.target.files]; e.target.value = ''; takeFiles(l, mode).catch(failed); };
-$('#docname').onchange = e => { doc.name = e.target.value.trim() || doc.name; e.target.value = doc.name; doc.named = true; saveDoc(doc); };
+$('#docname').onchange = e => { doc.name = e.target.value.trim() || doc.name; e.target.value = doc.name; doc.named = true; doc.auto = false; saveDoc(doc); };
 $('#docname').onkeydown = e => { if (e.key === 'Enter') e.target.blur(); };
 let findTimer; $('#find').oninput = () => { clearTimeout(findTimer); findTimer = setTimeout(drawHome, 200); };
 addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); takeFiles(e.dataTransfer.files).catch(failed); });
@@ -684,7 +709,7 @@ addEventListener('keydown', e => { if ($('#page').hidden || tool || $('#sheet').
 document.addEventListener('visibilitychange', () => { if (!document.hidden && location.hash === '#camera' && stream && stream.getVideoTracks()[0].readyState === 'ended') { closeCam(); openCam(); } });
 addEventListener('hashchange', () => route().catch(failed));
 
-window.App = { nameDoc, nameSoon, fitAgain, $, $$, el, sheet, toast, chips, size, count, clamp, uid, prefs, savePrefs, Store, queue, work, failed, info, ask, savePage, saveDoc, face, flat, plain, parasOf, ready, readAll, langPicker, langs, askOCR, showText, cleanName, FONT, newDoc, useDoc, takeFiles, copyInto, drawHome, drawDoc, docMenu, showTerms, mail, go, render, chosen, showBig, folders,
+window.App = { redoSheet, nameDoc, nameSoon, fitAgain, $, $$, el, sheet, toast, chips, size, count, clamp, uid, prefs, savePrefs, Store, queue, work, failed, info, ask, savePage, saveDoc, face, flat, plain, parasOf, ready, readAll, langPicker, langs, askOCR, showText, cleanName, FONT, newDoc, useDoc, takeFiles, copyInto, drawHome, drawDoc, docMenu, showTerms, mail, go, render, chosen, showBig, folders,
   get doc() { return doc; }, get docs() { return docs; }, set docs(v) { docs = v; }, get pages() { return pages; }, get cur() { return cur; }, get picking() { return picking && picked.size > 0; }, openTab, LANGS, getReader, idle: () => chain, named: () => naming, readTop, titleOf,
   ranges(text, n) { const out = []; for (const t of text.split(/[,;]+/).map(x => x.trim()).filter(Boolean)) { const m = t.match(/^(\d+)(?:\s*[-–]\s*(\d+))?$/); if (!m) return null; const a = +m[1], b = +(m[2] || m[1]); if (a < 1 || b < a || b > n) return null; out.push([...Array(b - a + 1)].map((_, i) => a + i)); } return out.length ? out : null; } };
 

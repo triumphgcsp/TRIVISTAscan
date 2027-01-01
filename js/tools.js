@@ -1,7 +1,7 @@
 /* Saving, PDF tools, watermark, page numbers, settings and backup. */
 'use strict';
 const Tools = (() => {
-  const A = () => window.App, shut = () => A().$('#sheet').close(), VERSION = '3.8';
+  const A = () => window.App, shut = () => A().$('#sheet').close(), VERSION = '3.9';
   const btn = (t, f, o) => A().el('button', { textContent: t, onclick: f, ...o }), h3 = t => A().el('h3', { textContent: t }), p = (t, c = '') => A().el('p', { textContent: t, className: c }), acts = (...k) => A().el('div', { className: 'acts' }, ...k), h2 = t => A().el('h2', { textContent: t });
   const field = (ph, o) => A().el('input', { className: 'field', placeholder: ph, 'aria-label': ph, ...o }), check = (t, on, f) => A().el('label', { className: 'check' }, A().el('input', { type: 'checkbox', checked: on, onchange() { f(this.checked); } }), t);
   const slide = (t, min, max, v, f) => A().el('label', { className: 'slide' }, t, A().el('input', { type: 'range', min, max, value: v, oninput() { f(+this.value); } }));
@@ -102,7 +102,7 @@ const Tools = (() => {
     const show = () => { extra.hidden = search.hidden = o.kind !== 'pdf'; qual.hidden = o.kind === 'docx' || o.kind === 'txt'; lang.hidden = !(o.kind === 'docx' || o.kind === 'txt' || (o.kind === 'pdf' && o.search)) || ps.every(x => x.text); };
     if (more?.open) extra.open = true;
     A().sheet(h2(`Save ${count(ps.length, 'page')}`), name, chips([['pdf', 'PDF'], ['jpg', 'Photos'], ['docx', 'Word'], ['txt', 'Text']], [o.kind], v => set('kind', v)), search, lang, qual, extra, marks ? p(`This file will have ${marks}, as you set.`, 'note') : null,
-      acts(btn('Make file', async () => { const nm = name.value.trim(); let c = null; try { if (o.kind === 'pdf' && cert.on()) { c = await cert.read(); if (c.expired) return toast(`This certificate was valid from ${day(c.from)} to ${day(c.to)}, so it cannot sign today.`, null, null, 9000); } } catch (e) { return toast(e.message[0].toUpperCase() + e.message.slice(1)); } if (nm && nm !== doc.name && ps.length === doc.order.length) { doc.name = nm; doc.named = true; A().saveDoc(doc); A().$('#docname').value = nm; } A().savePrefs(); build(ps, { ...o, password: pw.value, cert: c, name: A().cleanName(nm || doc.name) }); }, { className: 'do' })));
+      acts(btn('Make file', async () => { const nm = name.value.trim(); let c = null; try { if (o.kind === 'pdf' && cert.on()) { c = await cert.read(); if (c.expired) return toast(`This certificate was valid from ${day(c.from)} to ${day(c.to)}, so it cannot sign today.`, null, null, 9000); } } catch (e) { return toast(e.message[0].toUpperCase() + e.message.slice(1)); } if (nm && nm !== doc.name && ps.length === doc.order.length) { doc.name = nm; doc.named = true; doc.auto = false; A().saveDoc(doc); A().$('#docname').value = nm; } A().savePrefs(); build(ps, { ...o, password: pw.value, cert: c, name: A().cleanName(nm || doc.name) }); }, { className: 'do' })));
     show(); if (more?.open === 'password') pw.focus();
     const first = doc.name; A().nameSoon(doc).then(n => { if (n && name.isConnected && name.value === first) name.value = n; });
   }
@@ -173,7 +173,7 @@ const Tools = (() => {
   const start = k => START[k]();
   function more() {
     const { doc } = A(), ps = docPages(), b = (t, f) => btn(t, f, { disabled: !ps.length });
-    A().sheet(h2('More for this file'), A().el('div', { className: 'acts menu' }, b('Share as PDF', share), b('Fix crop and direction', () => { shut(); A().fitAgain(ps); }), b('Name from the document', () => { shut(); A().nameDoc(doc).catch(A().failed); }), b('Read text', () => A().askOCR(ps, () => A().showText(ps))), btn('Add another file', merge), b('Split into files', split), b('Make the file smaller', compress), b(doc.marks?.water ? 'Watermark (on)' : 'Watermark', watermark), b(doc.marks?.num ? 'Page numbers (on)' : 'Page numbers', numbers), b('Protect with a password', () => save(null, { kind: 'pdf', open: 'password' })), b('Save as photos', () => save(null, { kind: 'jpg' })), b('Save as Word or text', () => save(null, { kind: 'docx' })), btn('Name, folder, copy or delete', () => A().docMenu(doc))));
+    A().sheet(h2('More for this file'), A().el('div', { className: 'acts menu' }, b('Share as PDF', share), b('Redo crop, cleaning and name', () => { shut(); A().redoSheet(doc); }), b('Fix crop and direction', () => { shut(); A().fitAgain(ps); }), b('Name from the document', () => { shut(); A().nameDoc(doc).catch(A().failed); }), b('Read text', () => A().askOCR(ps, () => A().showText(ps))), btn('Add another file', merge), b('Split into files', split), b('Make the file smaller', compress), b(doc.marks?.water ? 'Watermark (on)' : 'Watermark', watermark), b(doc.marks?.num ? 'Page numbers (on)' : 'Page numbers', numbers), b('Protect with a password', () => save(null, { kind: 'pdf', open: 'password' })), b('Save as photos', () => save(null, { kind: 'jpg' })), b('Save as Word or text', () => save(null, { kind: 'docx' })), btn('Name, folder, copy or delete', () => A().docMenu(doc))));
   }
 
   /* ---------- backup ---------- */
