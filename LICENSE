@@ -1,0 +1,28 @@
+TRIVISTA Scan
+Copyright (c) 2027 TRIUMPHGCSP. All rights reserved.
+
+The source code, design, text, name and logo of TRIVISTA Scan belong to
+TRIUMPHGCSP. This repository can be read by the public, but it is not offered
+under an open source licence.
+
+You may not copy, change, publish, distribute, sell or reuse any part of it in
+another work without written permission from TRIUMPHGCSP. To ask for permission,
+write to tamil@sstechsalem.com.
+
+Any reuse that is permitted must show this credit where its users can see it:
+
+    Based on TRIVISTA Scan by TRIUMPHGCSP
+
+Using the app:
+  Anyone may use the published app free of charge. Documents that people make
+  with it belong to them and need no credit.
+
+What this notice does not change:
+  - Third-party parts (see THIRD_PARTY.md and vendor/licenses/) stay under
+    their own licences, and the rights those licences give you are not limited.
+  - GitHub's Terms of Service let GitHub users view and fork public
+    repositories within GitHub.
+  - Rights that the law gives you and that cannot be excluded.
+
+The software is provided "as is", without warranty of any kind, to the fullest
+extent permitted by law.

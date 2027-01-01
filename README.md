@@ -56,3 +56,7 @@ Plain HTML, CSS and JavaScript with no build step. Serve the folder with any web
 | `js/app.js` | Screens, camera, text reading |
 
 Third-party parts are listed in `THIRD_PARTY.md`.
+
+## Copyright and reuse
+
+Copyright © 2027 TRIUMPHGCSP. All rights reserved. This code is public to read, but it is not open source. Reuse needs written permission from tamil@sstechsalem.com and a visible credit: "Based on TRIVISTA Scan by TRIUMPHGCSP". Third-party parts stay under their own licences. See `LICENSE`.
