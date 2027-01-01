@@ -62,9 +62,11 @@ function failed(err) {
 let docs = [], doc = null, pages = new Map(), cur = null, picked = new Set(), picking = false, moving = false;
 const saveDoc = d => { d.updated = Date.now(); return Store.put('docs', d); };
 const savePage = p => Store.put('pages', p);
+// names that say nothing about the document: our own date names, and what phones and chat apps give to files
+const plainName = n => /^(scan \d{1,2} \S+ \d{4}\b|(doc|img|image|scan|scanned|document|file|pdf|whatsapp image|whatsapp document|camscanner|adobe scan|new doc|untitled|photo|screenshot)?[\s_\-()\d.:,]*(wa\d+|am|pm)?[\s_\-()\d.]*$)/i.test(n.trim().replace(/ at (?=\d)/i, ' ').replace(/^(doc|img)-(\d+)-/i, '$1 $2 '));
 const newDoc = async name => {
   const now = new Date(), d = { id: uid(), name: name || 'Scan ' + now.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) + ' ' + now.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }).replace(':', '.'), created: Date.now(), order: [] };
-  await saveDoc(d); docs.unshift(d); return d;
+  if (name) d.named = !plainName(name); await saveDoc(d); docs.unshift(d); return d;
 };
 async function useDoc(id) {
   if (doc && doc.id === id) return true;
@@ -81,11 +83,11 @@ async function render(p, d = doc) {
   if (p.src) r = await Pdf.render(p);
   else {
     const blob = await Store.get('blobs', p.id + ':o'); if (!blob) return;
-    const { quad, bend, turns, filter, bright, contrast, strokes, fingers } = p;
-    r = await work('render', { blob, quad, bend, turns, filter, bright, contrast, strokes, fingers }); r.text = null;
+    const { quad, bend, turns, filter, bright, contrast, strokes, fingers, edges } = p;
+    r = await work('render', { blob, quad, bend, turns, filter, bright, contrast, strokes, fingers, edges }); r.text = null;
   }
   await Store.put('blobs', r.page, p.id + ':p');
-  Object.assign(p, { w: r.w, h: r.h, thumb: r.thumb, hidden: r.hidden, text: r.text, face: null });
+  Object.assign(p, { w: r.w, h: r.h, thumb: r.thumb, hidden: r.hidden, text: r.text, face: null }); if (p.src) Object.assign(p, { photo: r.photo, dull: r.dull });
   if (p.items?.length) p.face = await faceOf(p);
   await savePage(p); if (d === doc) tile(p);
   if (cur === p) await showBig();
@@ -100,23 +102,54 @@ async function faceOf(p) {
 const face = async p => { try { p.face = await faceOf(p); await savePage(p); if (doc && p.doc === doc.id) tile(p); } catch (e) { failed(e); } };
 const turnPage = p => setPage(p, { turns: p.turns + 1, items: Items.turn(p.items), manual: true });
 /* finds the paper again on pages that are already here. Pages changed by hand, whole photos and book halves stay as they are */
-const FIT = 2, canFit = p => !p.src && p.fingers && !p.manual && !p.half && !p.strokes?.length && !p.items?.length && !p.card;
-async function fitAgain(ps) {
-  const d = doc, old = []; let left = 0, look = 0, n = 0; const sizes = new Map();
+const FIT = 3, canFit = p => !p.src && (p.fingers || p.was) && !p.manual && !p.half && !p.strokes?.length && !p.items?.length && !p.card;
+// pages from an older version: version 2 already had the right crop and only needs its edges cleaned
+const stale = p => !p.src && p.fit !== FIT && ((p.fit !== 2 && canFit(p)) || (p.fingers && p.filter !== 'photo' && p.filter !== 'board'));
+/* draws a page again in the same place, so the words read from it still fit */
+const redo = async (p, d) => { const t = p.text; await render(p, d); if (t) { p.text = t; await savePage(p); } };
+async function fitAgain(ps, upgrade) {
+  const pdf = upgrade ? [] : ps.filter(p => p.src?.id && p.photo); if (pdf.length) await relook(pdf, null, true);
+  const d = doc, old = []; let left = 0, look = 0, n = 0, again = 0; const sizes = new Map();
   for (const p of ps) if (!p.src) sizes.set(p.id, (await Store.get('blobs', p.id + ':o'))?.size);
   const twin = p => { const i = ps.indexOf(p), s = sizes.get(p.id); return s && [ps[i - 1], ps[i + 1]].some(q => q && sizes.get(q.id) === s); }; // two halves of one book photo
   for (const p of ps) {
-    if (!canFit(p) || twin(p)) { left++; if (p.fit !== FIT) { p.fit = FIT; await savePage(p); } continue; }
+    if (upgrade && p.fit === FIT) continue;
+    if (!canFit(p) || twin(p) || (upgrade && p.fit === 2)) { if (upgrade && stale(p)) { again++; await queue(async () => { info(`Fixing page ${++n} of ${ps.length - left}`); p.fit = FIT; await redo(p, d); }).catch(failed); continue; } left++; if (!p.src && p.fit !== FIT) { p.fit = FIT; await savePage(p); } continue; }
     await queue(async () => {
       info(`Fixing page ${++n} of ${ps.length - left}`); const f = await work('find', { blob: await Store.get('blobs', p.id + ':o') });
+      if (p.was && !f.found) { left++; n--; return; } // usually cropped already: no clear edge means leave it
       old.push([p, { quad: p.quad, bend: p.bend, turns: p.turns, found: p.found }]); Object.assign(p, { quad: f.quad, bend: f.bend, turns: f.turns, found: f.found, fit: FIT }); if (!f.found) look++;
       await render(p, d);
     }).catch(failed);
   }
   if (doc === d) drawDoc();
-  const say = (old.length ? `${count(old.length, 'page')} fixed` : 'Nothing to fix') + (left ? `, ${left} left as ${left === 1 ? 'it was' : 'they were'}` : '') + '.' + (look ? ` Please look at the ${look === 1 ? 'page' : look + ' pages'} marked check crop.` : '');
+  const say = (old.length + again ? `${count(old.length + again, 'page')} fixed` : 'Nothing to fix') + (left ? `, ${left} left as ${left === 1 ? 'it was' : 'they were'}` : '') + '.' + (look ? ` Please look at the ${look === 1 ? 'page' : look + ' pages'} marked check crop.` : '');
   toast(say, old.length ? 'Undo' : null, () => old.forEach(([p, o]) => queue(async () => { Object.assign(p, o); await render(p, d); }).catch(failed)), 12000);
 }
+/* PDF pages that are only a photo of paper: the photo is taken out at its full size, then cleaned like any scan. The PDF page is kept, to go back to */
+const FULL = () => [[0, 0], [1, 0], [1, 1], [0, 1]];
+async function toPicture(p, filter = 'photo') {
+  const c = await Pdf.raster({ ...p, turns: 0 }, p.photo ? clamp(p.photo, 1600, 3600) : 2600), b = await Pdf.jpg(c, 0.94); c.width = 0; await Store.put('blobs', b, p.id + ':o');
+  Object.assign(p, { was: p.src, src: null, filter, quad: FULL(), bend: null, strokes: [], fingers: false, edges: true, found: true, fit: FIT });
+}
+const KEEP = ['src', 'was', 'filter', 'bright', 'contrast', 'quad', 'bend', 'turns', 'strokes', 'fingers', 'edges', 'found', 'fit', 'manual', 'text'];
+async function relook(ps, change, quiet) {
+  const d = doc, go = ps.filter(p => !p.src || p.photo || change?.force), left = ps.length - go.length, old = []; let n = 0; const { force, ...ch } = change || { filter: prefs.look === 'bw' || prefs.look === 'grey' ? prefs.look : 'auto' }; void force;
+  const jobs = go.map(p => queue(async () => {
+    if (!d.order.includes(p.id)) return; info(`Cleaning page ${++n} of ${go.length}`); old.push([p, Object.fromEntries(KEEP.map(k => [k, p[k]]))]);
+    if (p.src) { if (ch.filter === 'photo') return; await toPicture(p); } Object.assign(p, ch); await redo(p, d);
+  }).catch(failed)); await Promise.all(jobs); if (doc === d) drawDoc(); if (quiet) return;
+  if (!go.length) return toast(ps.length > 1 ? 'These pages are real PDF text, which is already clean and sharp.' : 'This page is real PDF text, which is already clean and sharp.', 'Change anyway', () => relook(ps, { ...ch, force: true }), 12000);
+  toast(`${count(old.length, 'page')} changed` + (left ? `. ${left} ${left === 1 ? 'page is' : 'pages are'} real PDF text and stayed sharp as before` : '') + '.', 'Undo', () => { old.forEach(([p, o]) => queue(async () => { Object.assign(p, o); if (p.src) await Store.del('blobs', p.id + ':o'); await redo(p, d); if (o.text) { p.text = o.text; await savePage(p); } }).catch(failed)); queue(() => doc === d && drawDoc()); }, 15000);
+}
+const putBack = p => queue(async () => { Object.assign(p, { src: p.was, was: null, filter: 'photo', quad: FULL(), bend: null, strokes: [], bright: 0, contrast: 0, edges: false, fingers: false, manual: false }); await Store.del('blobs', p.id + ':o'); await render(p); }).catch(failed);
+const grey = () => doc.order.map(i => pages.get(i)).filter(p => p?.src && p.photo && p.dull);
+/* PDFs opened with an older version: find out which pages are photos */
+function sortPDF(d) {
+  const ps = doc.order.map(i => pages.get(i)).filter(p => p?.src && p.w && p.photo === undefined); if (!ps.length) return;
+  for (const p of ps) queue(async () => { if (doc !== d) return; Object.assign(p, await Pdf.look(p).catch(() => ({ photo: 0, dull: false }))); await savePage(p); }); queue(() => { if (doc === d && !$('#doc').hidden) drawDoc(); });
+}
+
 /* adds photos one by one: store the photo, find the page, straighten, clean */
 function addPhotos(blobs, { mode = 'page', whole = false, d = doc } = {}) {
   let bad = 0, done = 0; const n = blobs.length;
@@ -142,13 +175,13 @@ async function addPDF(file, d = doc) {
   const r = await queue(() => { info('Opening ' + (file.name || 'the PDF')); return Pdf.bring(file, d); }); if (!r) return info();
   for (const p of r.pages) { d.order.push(p.id); if (d === doc) { pages.set(p.id, p); } } await saveDoc(d); if (d === doc) drawDoc();
   if (r.signed) toast('This PDF carries a digital signature. It stays valid in your original file, but a changed copy saved here will not have it.', null, null, 12000); else if (r.locked) toast('This PDF is locked, so its pages were opened as pictures.', null, null, 8000);
-  const n = r.pages.length; r.pages.forEach((p, i) => queue(async () => { if (!d.order.includes(p.id)) return; if (n > 1) info(`Opening page ${i + 1} of ${n}`); await render(p, d); }).catch(failed)); await chain; info();
+  const n = r.pages.length; r.pages.forEach((p, i) => queue(async () => { if (!d.order.includes(p.id)) return; if (n > 1) info(`Opening page ${i + 1} of ${n}`); await render(p, d); }).catch(failed)); await chain; if (d === doc) drawDoc();
 }
 /* an imported page as a picture, for cropping, cleaning and erasing */
 function pictureFirst(p, then) {
-  if (!p.src) return then();
+  if (!p.src) return then(); if (p.photo) return busy(queue(async () => { await toPicture(p); await redo(p, doc); }).catch(failed)).then(() => p === cur && then());
   sheet(el('h2', { textContent: 'Turn this page into a picture?' }), el('p', { textContent: 'Crop, Look and Remove marks work on pictures. The page will look the same, but its letters will no longer be sharp at every zoom, and its text must be read again to be searched.' }), el('div', { className: 'acts' }, el('button', { className: 'do', textContent: 'Turn into a picture', onclick: async () => {
-    $('#sheet').close(); await busy(queue(async () => { const c = await Pdf.raster({ ...p, turns: 0 }, 2600); await Store.put('blobs', await Pdf.jpg(c, 0.93), p.id + ':o'); p.src = null; p.manual = true; p.filter = 'photo'; p.quad = [[0, 0], [1, 0], [1, 1], [0, 1]]; await render(p); }).catch(failed)); then();
+    $('#sheet').close(); await busy(queue(async () => { await toPicture(p); p.manual = true; await redo(p, doc); }).catch(failed)); then();
   } }), el('button', { textContent: 'Leave it', onclick: () => $('#sheet').close() })));
 }
 const setPage = (p, change, draw = true) => { Object.assign(p, change); return draw ? queue(() => render(p)).catch(failed) : savePage(p); };
@@ -194,9 +227,10 @@ async function drawHome() {
 function docMenu(d) {
   const b = (t, f, o) => el('button', { textContent: t, onclick: f, ...o }), shut = () => $('#sheet').close();
   sheet(el('h2', { textContent: d.name }), el('div', { className: 'acts menu' },
-    b('Rename', async () => { const n = await ask('Rename', 'Name', 'text', d.name); if (n?.trim()) { d.name = n.trim(); await Store.put('docs', d); } drawHome(); if (doc === d) drawDoc(); }),
+    b('Rename', async () => { const n = await ask('Rename', 'Name', 'text', d.name); if (n?.trim()) { d.name = n.trim(); d.named = true; await Store.put('docs', d); } drawHome(); if (doc === d) drawDoc(); }),
     b(d.folder ? `Move out of or change folder (${d.folder})` : 'Put in a folder', () => folderSheet(d)),
     b(d.fav ? 'Remove from favourites' : 'Add to favourites', async () => { d.fav = !d.fav; await Store.put('docs', d); shut(); drawHome(); }),
+    b('Share', async () => { shut(); await useDoc(d.id); const there = new Promise(r => addEventListener('hashchange', () => setTimeout(r, 200), { once: true })); go('doc-' + d.id); await there; if (doc === d) Tools.share(); }),
     b('Make a copy', async () => { shut(); toast('Copying'); await copyInto(await newDoc(d.name + ' copy'), d); toast('Copied'); drawHome(); }),
     b('Delete', () => askDelete(d), { className: 'warn' })));
 }
@@ -250,7 +284,8 @@ function drawDoc() {
   if (!doc) return;
   $('#docname').value = doc.name; const box = $('#pages');
   const want = doc.order.map(i => pages.get(i)).filter(Boolean);
-  const again = !picking && want.some(p => p.fit !== FIT && canFit(p)); if (again && $('#refit').hidden) scrollTo(0, 0); $('#refit').hidden = !again;
+  const again = !picking && want.some(stale); if (again && $('#refit').hidden) scrollTo(0, 0); $('#refit').hidden = !again;
+  const dull = picking || doc.asis ? [] : grey(); $('#photos').hidden = !dull.length; $('#photos [data-do=whiten]').textContent = `Clean ${count(dull.length, 'page')}`;
   box.replaceChildren(...want.map(p => $('#p-' + p.id) || makeTile(p))); want.forEach(fillTile);
   $('#docfoot').hidden = picking; $('#picknav').hidden = !picking; $('#pick').textContent = picking ? 'Done' : 'Select';
   info();
@@ -268,6 +303,7 @@ const chosen = () => doc.order.filter(i => picked.has(i)).map(i => pages.get(i))
 function need(n, why) { if (picked.size >= n) return true; toast(why || 'Tap one or more pages first.'); return false; }
 const ready = async ps => { if (ps.every(p => p.w)) return; await chain; };
 async function splitPages(ps) {
+  const pdf = ps.filter(p => p.src && p.photo); if (pdf.length) await relook(pdf, null, true);
   if (ps.some(p => p.src)) return toast('Split book works on photos. Open the page and turn it into a picture first.');
   for (const p of ps) await queue(async () => {
     const blob = await Store.get('blobs', p.id + ':o'), two = await work('split', { blob, quad: p.quad });
@@ -380,8 +416,8 @@ function setTool(t) {
   $('#corners').hidden = $('#lens').hidden = true; const w = $('#work'); w.hidden = t !== 'edit'; w.style.cssText = ''; w.onpointerdown = w.onpointermove = w.onpointerup = null; $('#big').hidden = t === 'edit'; $('#pagefoot').hidden = false; $('#tools').replaceChildren();
   if (!cur) return;
   if (tool === 'edit' || was === 'edit') showBig(); if (tool === 'look') lookTools(); if (tool === 'crop') startCrop(); if (tool === 'erase') startErase();
-  if (!tool) { const b = (n, f, o) => el('button', { textContent: n, onclick: f, ...o }), p = cur, row = (...k) => $('#tools').append(el('div', { className: 'row' }, ...k));
-    if (tab === 'adjust') row(b('Crop', () => pictureFirst(p, () => setTool('crop'))), b('Look', () => pictureFirst(p, () => setTool('look'))), b('Rotate', () => busy(turnPage(p))), b('Remove marks', () => pictureFirst(p, () => setTool('erase'))));
+  if (!tool) { const b = (n, f, o) => el('button', { textContent: n, onclick: f, ...o }), p = cur, row = (...k) => $('#tools').append(el('div', { className: 'row' }, ...k.filter(Boolean)));
+    if (tab === 'adjust') row(b('Crop', () => pictureFirst(p, () => setTool('crop'))), b('Look', () => pictureFirst(p, () => setTool('look'))), b('Rotate', () => busy(turnPage(p))), b('Remove marks', () => pictureFirst(p, () => setTool('erase'))), p.was ? b('Original page', () => busy(putBack(p))) : null);
     if (tab === 'more') row(b('Read text', () => acts['t-text']()), b('Save this page', () => Tools.save([p])), b('Watermark', () => Tools.watermark()), b('Page numbers', () => Tools.numbers()), b('Delete page', () => acts['t-delete'](), { className: 'warn' })); }
 }
 const busy = async pr => { $('#busy').hidden = false; await pr; $('#busy').hidden = true; if (!tool) setTool(''); };
@@ -391,7 +427,7 @@ function lookTools() {
   LOOKS.forEach(([v, n]) => t2.append(el('button', { textContent: n, 'aria-pressed': p.filter === v, onclick: () => { busy(setPage(p, { filter: v })); $$('button', t2).forEach((b, i) => LOOKS[i] && b.setAttribute('aria-pressed', LOOKS[i][0] === v)); } })));
   t2.append(el('button', { textContent: 'Remove fingers', 'aria-pressed': p.fingers !== false, onclick() { const on = p.fingers === false; this.setAttribute('aria-pressed', on); busy(setPage(p, { fingers: on })); } }));
   for (const [k, n] of [['bright', 'Brightness'], ['contrast', 'Contrast']]) t.append(el('label', {}, n, el('input', { type: 'range', min: -50, max: 50, value: p[k], onchange() { busy(setPage(p, { [k]: +this.value })); } })));
-  if (doc.order.length > 1) t.append(el('button', { textContent: 'Use this look on all pages', onclick: () => { prefs.look = p.filter; savePrefs(); doc.order.forEach(i => { const q = pages.get(i); if (q !== p && !q.src) setPage(q, { filter: p.filter, bright: p.bright, contrast: p.contrast }); }); toast('Changing all pages'); } }));
+  if (doc.order.length > 1) t.append(el('button', { textContent: 'Use this look on all pages', onclick: () => { prefs.look = p.filter; savePrefs(); toast('Changing all pages'); relook(doc.order.map(i => pages.get(i)).filter(q => q !== p), { filter: p.filter, bright: p.bright, contrast: p.contrast }); } }));
   t.append(el('button', { textContent: 'Done', 'aria-pressed': true, onclick: () => setTool('') }));
 }
 /* crop: drag the four corners over the original photo */
@@ -487,7 +523,7 @@ async function readPage(p, langs, say) {
 }
 /* reads the given pages with a progress sheet; true when all are read */
 async function readAll(ps, langs) {
-  await ready(ps); ocrBusy = true; ocrStop = false; let lock = null; try { lock = await navigator.wakeLock?.request('screen'); } catch {}
+  await ready(ps); await naming; ocrBusy = true; ocrStop = false; let lock = null; try { lock = await navigator.wakeLock?.request('screen'); } catch {}
   const label = el('p', { role: 'status' }), bar = el('progress', { max: ps.length, value: 0 });
   sheet(el('h2', { textContent: 'Reading text' }), label, bar, el('p', { className: 'note', textContent: 'Keep this page open. The text is read on your device and is not sent anywhere.' }), el('div', { className: 'acts' }, el('button', { textContent: 'Stop', onclick: () => $('#sheet').close() }))).onclose = () => { ocrStop = true; };
   try {
@@ -498,6 +534,43 @@ async function readAll(ps, langs) {
     return !ocrStop;
   } catch (e) { reader?.terminate(); reader = null; $('#sheet').close(); failed(e); return false; }
   finally { ocrBusy = false; ocrTick = null; lock?.release?.(); info(); }
+}
+/* ---------- a name from the document ---------- */
+let naming = Promise.resolve();
+const KIND = /\b(balance sheet|profit (and|&) loss|cash flow|income tax|(tax |proforma )?invoice|quotation|estimate|purchase order|delivery (note|challan)|receipt|voucher|agreement|(sale|lease|gift|partnership|settlement|release|mortgage) deed|deed of|memorandum|report|certificate|notice|statement|minutes of|resolution|affidavit|application|schedule|property,? plant|declaration|power of attorney|resume|curriculum vitae|syllabus|question paper|letter of|order|circular|prescription|bill|pay ?slip|licen[cs]e|registration|policy|plan|proposal|manual|guide|notes? (no|to)\b)|பத்திரம்|ஒப்பந்தம்|சான்றிதழ்|அறிவிப்பு|விண்ணப்பம்|ரசீது|அறிக்கை|உயில்|ஆவணம்/i;
+const FIRM = /\b(private limited|pvt\.? ?ltd|limited|ltd|llp|bank|traders|enterprises|industries|corporation|trust|school|college|university|hospital|association|society|associates|agency|agencies|stores|commercials|solutions|services|technologies|& co|and co|and company|municipality|department|government of)\b/i;
+const tidy = s => s.replace(/[|_~=<>«»{}[\]\\^*•—]+/g, ' ').replace(/\s+/g, ' ').replace(/^[^\p{L}\p{N}]+/u, '').replace(/[^\p{L}\p{M}\p{N})]+$/u, '').trim();
+/* picks the heading out of the lines at the top of a page; '' when there is no clear one */
+function titleOf(lines) {
+  const ls = lines.map(l => { const hs = l.words.map(w => w.h || l.y1 - l.y0).sort((a, b) => a - b); return { t: tidy(l.words.map(w => w.t).join(' ')), h: hs[hs.length >> 1], y: l.y0, x0: l.words[0].x0, x1: l.words.at(-1).x1 }; }).filter(l => l.y < 0.6 && (l.t.match(/\p{L}/gu) || []).length >= 4).sort((a, b) => a.y - b.y); if (!ls.length) return '';
+  const hs = ls.map(l => l.h).sort((a, b) => a - b), mid = hs[hs.length >> 1], words = t => t.split(' ').length, mostly = t => (t.match(/[\p{L}\p{M}\p{N} ]/gu) || []).length / t.length > 0.8;
+  const head = l => l.t.length <= 90 && words(l.t) <= 12 && mostly(l.t), sign = /^(for|to|from|dear|date|place|page|phone|ph|tel|email|e-?mail|gst(in)?|pan|cin|address|www)\b/i;
+  const top = ls.slice(0, 14), caps = t => { const a = t.match(/\p{L}/gu) || [], u = a.filter(c => c !== c.toLowerCase()).length; return u / a.length > 0.7; }, centred = l => Math.abs((l.x0 + l.x1) / 2 - 0.5) < 0.09 && l.x1 - l.x0 < 0.75, strong = l => caps(l.t) || l.h > mid * 1.2 || centred(l);
+  const sub = top.map(l => l.t.match(/^(?:subject|sub|re)\s*[:;.\-]+\s*(.{6,})/i)?.[1]).find(Boolean), firm = top.slice(0, 5).find(l => head(l) && !sign.test(l.t) && FIRM.test(l.t) && strong(l)), kind = top.find(l => l !== firm && head(l) && !sign.test(l.t) && KIND.test(l.t) && (strong(l) || words(l.t) <= 6) && !/[.;]\s+\p{L}/u.test(l.t));
+  let main = kind?.t || sub || ''; if (!main && !firm) { const big = top.filter(l => head(l) && !sign.test(l.t) && l.t.length > 4).sort((a, b) => b.h - a.h)[0]; if (big && (big.h > mid * 1.25 || (caps(big.t) && centred(big)))) main = big.t; }
+  let out = tidy(main); if (out.length > 80) out = out.slice(0, 80).replace(/\s+\S*$/, ''); if (firm) out = out ? (out.length + firm.t.length < 110 ? `${out} - ${firm.t}` : out) : firm.t;
+  return out.length >= 4 ? cleanName(out) : '';
+}
+/* reads only the upper part of the first page */
+async function readTop(p) {
+  if (p.text?.lines?.length) return p.text.lines;
+  const w = await getReader(langs(), () => {}), blob = await Store.get('blobs', p.id + ':p'); if (!blob) return [];
+  const b0 = await createImageBitmap(blob), c = el('canvas', { width: p.w, height: Math.round(p.h * 0.5) }); c.getContext('2d').drawImage(b0, 0, 0); b0.close(); const top = await new Promise(r => c.toBlob(r, 'image/png'));
+  const { data } = await w.recognize(top, {}, { text: false, blocks: true, hocr: false, tsv: false }), out = [];
+  for (const b of data.blocks || []) for (const g of b.paragraphs) for (const l of g.lines) { const ws = l.words.filter(o => o.text.trim() && o.confidence > 50); if (!ws.length || ws.reduce((s, o) => s + o.confidence, 0) / ws.length < 62) continue; out.push({ y0: l.bbox.y0 / p.h, y1: l.bbox.y1 / p.h, words: ws.map(o => ({ t: o.text, h: (o.bbox.y1 - o.bbox.y0) / p.h, x0: o.bbox.x0 / p.w, x1: o.bbox.x1 / p.w })) }); }
+  return out;
+}
+async function nameDoc(d, quiet) {
+  const id = d.order[0], p = id && await Store.get('pages', id), was = d.name; if (!p?.w) return ''; if (!quiet) toast('Reading the title on the first page', null, null, 60000);
+  const n = titleOf(await readTop(p)); d.tried = id + (p.was ? '+' : ''); if (quiet && (d.named || d.name !== was)) return ''; // a typed name always wins
+  if (!n) { await Store.put('docs', d); if (!quiet) toast('No clear title was found on the first page. You can type a name at the top.'); return ''; }
+  let name = n, k = 2; while (docs.some(x => x !== d && x.name === name)) name = `${n} ${k++}`;
+  d.name = name; d.named = true; await Store.put('docs', d); if (doc === d && document.activeElement !== $('#docname')) $('#docname').value = name; if (!$('#home').hidden) drawHome(); if (!quiet) toast('Named from the first page. You can still change it.'); return name;
+}
+/* in the background, once the pages are ready, and only while the name is still a plain one. Gives the new name, or '' */
+function nameSoon(d) {
+  const fits = () => prefs.autoname !== false && !d.named && plainName(d.name) && d.order.length && !(d.tried || '').startsWith(d.order[0]) && docs.includes(d) && !ocrBusy; if (!fits()) return Promise.resolve('');
+  const job = naming.then(async () => { await chain; return fits() ? nameDoc(d, true) : ''; }).catch(e => { console.warn(e); return ''; }); naming = job; return job;
 }
 function langPicker() {
   let langs = prefs.langs?.length ? prefs.langs : ['eng'];
@@ -560,7 +633,7 @@ async function route() {
   if (v === 'settings') { doc = null; cur = null; Tools.settings(); scrollTo(0, 0); }
   if (v === 'home') { doc = null; cur = null; place = h === 'files' ? 'files' : h === 'favourites' ? 'fav' : 'home'; drawHome(); scrollTo(0, 0); }
   $('#mainnav').hidden = v !== 'home' && v !== 'settings'; $$('#mainnav [data-at]').forEach(b => b.setAttribute('aria-pressed', b.dataset.at === (v === 'settings' ? 'set' : place)));
-  if (v === 'doc') { cur = null; drawDoc(); }
+  if (v === 'doc') { cur = null; drawDoc(); sortPDF(doc); nameSoon(doc); }
   if (v === 'cam') openCam();
   if (v === 'page') { Editor.close(); tool = ''; cur = pages.get(id); setTab(wantTab || tab || 'edit'); wantTab = ''; if (tool !== 'edit') showBig(); }
 }
@@ -572,6 +645,7 @@ async function takeFiles(list, m = 'page', name) {
   if (!doc) { const d = await newDoc(name || one); await useDoc(d.id); }
   const d = doc; if (location.hash !== '#doc-' + d.id) go('doc-' + d.id); navigator.storage?.persist?.();
   for (let i = 0; i < fs.length;) { if (isPDF(fs[i])) { await addPDF(fs[i++], d).catch(failed); continue; } const g = []; while (i < fs.length && !isPDF(fs[i])) g.push(fs[i++]); await addPhotos(g, { mode: m, d }); }
+  nameSoon(d);
   if (!d.order.length) { docs = docs.filter(x => x !== d); await Store.del('docs', d.id); if (doc === d) go(''); }
   return d;
 }
@@ -585,8 +659,9 @@ const acts = {
   'p-all': () => { const all = picked.size === doc.order.length; picked = new Set(all ? [] : doc.order); drawDoc(); },
   'p-move': () => { if (!need(1)) return; if (picked.size === doc.order.length) return toast('All pages are selected, so there is nowhere to move them.'); moving = true; info(); scrollTo({ top: 0 }); toast('Tap a page to put them before it', 'To the end', async () => { if (!moving) return; moving = false; doc.order = [...doc.order.filter(i => !picked.has(i)), ...doc.order.filter(i => picked.has(i))]; await saveDoc(doc); drawDoc(); }, 30000); },
   'p-turn': () => need(1) && chosen().forEach(turnPage),
-  'p-look': () => need(1) && sheet(el('h2', { textContent: 'Look for ' + count(picked.size, 'page') }), chips(LOOKS, [], v => { const ps = chosen().filter(p => !p.src); ps.forEach(p => setPage(p, { filter: v })); $('#sheet').close(); if (!ps.length) toast('Looks work on scanned pages and photos.'); })),
-  refit: () => { $('#refit').hidden = true; return fitAgain(doc.order.map(i => pages.get(i))); }, 'p-fit': () => need(1) && fitAgain(chosen()),
+  'p-look': () => need(1) && sheet(el('h2', { textContent: 'Look for ' + count(picked.size, 'page') }), chips(LOOKS, [], v => { $('#sheet').close(); return relook(chosen(), { filter: v }); })),
+  whiten: () => { $('#photos').hidden = true; return relook(grey()); }, asis: () => { doc.asis = true; $('#photos').hidden = true; return Store.put('docs', doc); },
+  refit: () => { $('#refit').hidden = true; return fitAgain(doc.order.map(i => pages.get(i)), true); }, 'p-fit': () => need(1) && fitAgain(chosen()),
   'p-split': () => need(1) && splitPages(chosen()),
   'p-join': () => { if (picked.size < 2 || picked.size > 4) return toast('Select 2 to 4 pages, such as the front and back of a card.'); joinPages(chosen()).catch(failed); },
   'p-delete': () => { if (!need(1)) return; const ids = [...picked]; picked.clear(); picking = false; remove(ids); },
@@ -601,7 +676,7 @@ const openTab = t => { if (!doc.order.length) return; wantTab = t; go('page-' + 
 document.addEventListener('click', e => { const b = e.target.closest('[data-do],[data-mode],[data-tool]'); if (!b) return; if (b.dataset.mode) return setMode(b.dataset.mode); if (b.dataset.tool) return Promise.resolve(Tools.start(b.dataset.tool)).catch(failed); Promise.resolve().then(acts[b.dataset.do]).catch(failed); });
 $('#files').onchange = e => { const l = [...e.target.files]; e.target.value = ''; takeFiles(l).catch(failed); };
 $('#snap').onchange = e => { const l = [...e.target.files]; e.target.value = ''; takeFiles(l, mode).catch(failed); };
-$('#docname').onchange = e => { doc.name = e.target.value.trim() || doc.name; e.target.value = doc.name; saveDoc(doc); };
+$('#docname').onchange = e => { doc.name = e.target.value.trim() || doc.name; e.target.value = doc.name; doc.named = true; saveDoc(doc); };
 $('#docname').onkeydown = e => { if (e.key === 'Enter') e.target.blur(); };
 let findTimer; $('#find').oninput = () => { clearTimeout(findTimer); findTimer = setTimeout(drawHome, 200); };
 addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); takeFiles(e.dataTransfer.files).catch(failed); });
@@ -609,8 +684,8 @@ addEventListener('keydown', e => { if ($('#page').hidden || tool || $('#sheet').
 document.addEventListener('visibilitychange', () => { if (!document.hidden && location.hash === '#camera' && stream && stream.getVideoTracks()[0].readyState === 'ended') { closeCam(); openCam(); } });
 addEventListener('hashchange', () => route().catch(failed));
 
-window.App = { fitAgain, $, $$, el, sheet, toast, chips, size, count, clamp, uid, prefs, savePrefs, Store, queue, work, failed, info, ask, savePage, saveDoc, face, flat, plain, parasOf, ready, readAll, langPicker, langs, askOCR, showText, cleanName, FONT, newDoc, useDoc, takeFiles, copyInto, drawHome, drawDoc, docMenu, showTerms, mail, go, render, chosen, showBig, folders,
-  get doc() { return doc; }, get docs() { return docs; }, set docs(v) { docs = v; }, get pages() { return pages; }, get cur() { return cur; }, get picking() { return picking && picked.size > 0; }, openTab, LANGS, getReader, idle: () => chain,
+window.App = { nameDoc, nameSoon, fitAgain, $, $$, el, sheet, toast, chips, size, count, clamp, uid, prefs, savePrefs, Store, queue, work, failed, info, ask, savePage, saveDoc, face, flat, plain, parasOf, ready, readAll, langPicker, langs, askOCR, showText, cleanName, FONT, newDoc, useDoc, takeFiles, copyInto, drawHome, drawDoc, docMenu, showTerms, mail, go, render, chosen, showBig, folders,
+  get doc() { return doc; }, get docs() { return docs; }, set docs(v) { docs = v; }, get pages() { return pages; }, get cur() { return cur; }, get picking() { return picking && picked.size > 0; }, openTab, LANGS, getReader, idle: () => chain, named: () => naming, readTop, titleOf,
   ranges(text, n) { const out = []; for (const t of text.split(/[,;]+/).map(x => x.trim()).filter(Boolean)) { const m = t.match(/^(\d+)(?:\s*[-–]\s*(\d+))?$/); if (!m) return null; const a = +m[1], b = +(m[2] || m[1]); if (a < 1 || b < a || b > n) return null; out.push([...Array(b - a + 1)].map((_, i) => a + i)); } return out.length ? out : null; } };
 
 (async () => {
@@ -621,7 +696,7 @@ window.App = { fitAgain, $, $$, el, sheet, toast, chips, size, count, clamp, uid
   await route();
   // clear out anything left from deleted pages
   const live = new Set(docs.flatMap(d => d.order)); for (const k of await Store.keys('pages')) if (!live.has(k)) await Store.dropPage(k);
-  const used = new Set((await Store.all('pages')).map(p => p.src?.id).filter(Boolean)); for (const k of await Store.keys('blobs')) if (String(k).startsWith('pdf:') && !used.has(String(k).slice(4))) await Store.del('blobs', k);
+  const used = new Set((await Store.all('pages')).map(p => (p.src || p.was)?.id).filter(Boolean)); for (const k of await Store.keys('blobs')) if (String(k).startsWith('pdf:') && !used.has(String(k).slice(4))) await Store.del('blobs', k);
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
 }

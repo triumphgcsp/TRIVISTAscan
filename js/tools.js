@@ -1,7 +1,7 @@
 /* Saving, PDF tools, watermark, page numbers, settings and backup. */
 'use strict';
 const Tools = (() => {
-  const A = () => window.App, shut = () => A().$('#sheet').close(), VERSION = '3.7';
+  const A = () => window.App, shut = () => A().$('#sheet').close(), VERSION = '3.8';
   const btn = (t, f, o) => A().el('button', { textContent: t, onclick: f, ...o }), h3 = t => A().el('h3', { textContent: t }), p = (t, c = '') => A().el('p', { textContent: t, className: c }), acts = (...k) => A().el('div', { className: 'acts' }, ...k), h2 = t => A().el('h2', { textContent: t });
   const field = (ph, o) => A().el('input', { className: 'field', placeholder: ph, 'aria-label': ph, ...o }), check = (t, on, f) => A().el('label', { className: 'check' }, A().el('input', { type: 'checkbox', checked: on, onchange() { f(this.checked); } }), t);
   const slide = (t, min, max, v, f) => A().el('label', { className: 'slide' }, t, A().el('input', { type: 'range', min, max, value: v, oninput() { f(+this.value); } }));
@@ -69,12 +69,20 @@ const Tools = (() => {
     try { const r = await fn(i => { if (stop) throw new Error('stopped'); bar.value = i; label.textContent = `Page ${i} of ${n}`; }); return stop ? null : r; } catch (e) { if (!stop) { shut(); A().failed(e); } return null; }
   }
   const TYPES = { pdf: 'application/pdf', jpg: 'image/jpeg', txt: 'text/plain', zip: 'application/zip', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', trivista: 'application/octet-stream' };
-  function offer(blob, filename, ...extra) {
-    const { el, size, toast } = A(), f = new File([blob], filename, { type: TYPES[filename.split('.').pop()] }); let can = false; try { can = !!navigator.canShare?.({ files: [f] }); } catch { /* sharing is not offered */ }
-    A().sheet(h2('Your file is ready'), p(`${filename}, ${size(blob.size)}`), ...extra, acts(
-      btn('Save to this device', () => { const u = URL.createObjectURL(f), a = el('a', { href: u, download: filename }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 120000); toast('Saved. Look in your Downloads.', null, null, 3500); }, { className: 'do' }),
-      can ? btn('Share (WhatsApp, email, Drive…)', async () => { try { await navigator.share({ files: [f], title: filename }); } catch (e) { if (e.name !== 'AbortError') toast('This device could not share the file. Save it, then share it from Downloads.'); } }) : null, btn('Close', shut)));
+  /* Android, iPhone and Windows open their own list of apps with the file attached: a web page cannot pick the app itself.
+     Where the browser cannot hand over this kind of file, it is saved first and the chosen place is opened */
+  function offer(blob, filename, ...extra) { send(blob, filename, null, ...extra); }
+  function send(blob, filename, parts, ...extra) {
+    const { el, size, toast } = A(), f = new File([blob], filename, { type: TYPES[filename.split('.').pop()] }), files = parts || [f]; let can = false; try { can = !!navigator.canShare?.({ files }); } catch { /* sharing is not offered */ }
+    const keep = () => { const u = URL.createObjectURL(f), a = el('a', { href: u, download: filename }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 120000); };
+    const pass = async () => { try { await navigator.share({ files, title: filename }); } catch (e) { if (e.name !== 'AbortError') { keep(); toast('This device could not share the file, so it was saved. Share it from Downloads.', null, null, 9000); } } };
+    const to = { WhatsApp: 'https://wa.me/', Email: 'mailto:?subject=' + encodeURIComponent(filename), 'Google Drive': 'https://drive.google.com/drive/my-drive' }, pic = { WhatsApp: 'M4 20l1.3-4A8 8 0 1 1 8.3 18.9zM9 9c0 3.5 2.5 6 6 6', Email: 'M3 6h18v12H3zM3 7l9 7 9-7', 'Google Drive': 'M9 4h6l6 10.5-3 5H6l-3-5zM9 4l6 10.5M15 4L9 14.5M3 14.5h18', 'More apps': 'M12 15V3M8 7l4-4 4 4M5 12v8h14v-8' };
+    const apps = el('div', { className: 'share' }, ...Object.keys(pic).filter(n => can || to[n]).map(n => el('button', { innerHTML: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${pic[n]}"/></svg>${n}`, onclick: () => { if (can) return pass(); keep(); window.open(to[n], '_blank', 'noopener'); toast('The file was saved in your Downloads. Attach it there.', null, null, 9000); } })));
+    A().sheet(h2('Your file is ready'), p(`${filename}, ${size(blob.size)}`), ...extra, acts(btn('Save to this device', () => { keep(); toast('Saved. Look in your Downloads.', null, null, 3500); }, { className: 'do' })),
+      h3('Share'), apps, p(can ? 'Your device shows its list of apps with the file attached. Choose the app there.' : 'This browser cannot attach this kind of file by itself. It is saved first, then you attach it.', 'note'), acts(btn('Close', shut)));
   }
+  /* makes the PDF with the usual settings and goes straight to sharing */
+  const share = () => { const { prefs, doc, cleanName } = A(), ps = docPages(); if (ps.length) return A().nameSoon(doc).then(() => build(ps, { ...prefs.out, kind: 'pdf', name: cleanName(doc.name) })); };
   function qualityPart(o, set) {
     const note = p('', 'note'), own = A().el('div', { className: 'stack' }), num = p('', 'note'), say = () => { num.textContent = `${o.dpi || 150} dots per inch, picture quality ${o.q || 65} of 100`; };
     own.append(num, slide('Detail', 72, 300, o.dpi || 150, v => { o.dpi = v; say(); }), slide('Quality', 30, 95, o.q || 65, v => { o.q = v; say(); })); say(); const show = () => { note.textContent = ABOUT[o.quality] || ''; note.hidden = own.hidden ? false : true; own.hidden = o.quality !== 'custom'; note.hidden = !own.hidden; }; show();
@@ -94,17 +102,18 @@ const Tools = (() => {
     const show = () => { extra.hidden = search.hidden = o.kind !== 'pdf'; qual.hidden = o.kind === 'docx' || o.kind === 'txt'; lang.hidden = !(o.kind === 'docx' || o.kind === 'txt' || (o.kind === 'pdf' && o.search)) || ps.every(x => x.text); };
     if (more?.open) extra.open = true;
     A().sheet(h2(`Save ${count(ps.length, 'page')}`), name, chips([['pdf', 'PDF'], ['jpg', 'Photos'], ['docx', 'Word'], ['txt', 'Text']], [o.kind], v => set('kind', v)), search, lang, qual, extra, marks ? p(`This file will have ${marks}, as you set.`, 'note') : null,
-      acts(btn('Make file', async () => { const nm = name.value.trim(); let c = null; try { if (o.kind === 'pdf' && cert.on()) { c = await cert.read(); if (c.expired) return toast(`This certificate was valid from ${day(c.from)} to ${day(c.to)}, so it cannot sign today.`, null, null, 9000); } } catch (e) { return toast(e.message[0].toUpperCase() + e.message.slice(1)); } if (nm && nm !== doc.name && ps.length === doc.order.length) { doc.name = nm; A().saveDoc(doc); A().$('#docname').value = nm; } A().savePrefs(); build(ps, { ...o, password: pw.value, cert: c, name: A().cleanName(nm || doc.name) }); }, { className: 'do' })));
+      acts(btn('Make file', async () => { const nm = name.value.trim(); let c = null; try { if (o.kind === 'pdf' && cert.on()) { c = await cert.read(); if (c.expired) return toast(`This certificate was valid from ${day(c.from)} to ${day(c.to)}, so it cannot sign today.`, null, null, 9000); } } catch (e) { return toast(e.message[0].toUpperCase() + e.message.slice(1)); } if (nm && nm !== doc.name && ps.length === doc.order.length) { doc.name = nm; doc.named = true; A().saveDoc(doc); A().$('#docname').value = nm; } A().savePrefs(); build(ps, { ...o, password: pw.value, cert: c, name: A().cleanName(nm || doc.name) }); }, { className: 'do' })));
     show(); if (more?.open === 'password') pw.focus();
+    const first = doc.name; A().nameSoon(doc).then(n => { if (n && name.isConnected && name.value === first) name.value = n; });
   }
   const day = d => d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
   async function build(ps, o) {
     await A().ready(ps);
     if (o.kind === 'docx' || o.kind === 'txt' || (o.kind === 'pdf' && o.search)) { const fresh = ps.filter(x => !x.text); if (fresh.length && !await A().readAll(fresh, A().langs())) return; }
-    let ext = o.kind; const file = await during('Making your file', ps.length, async tick => {
+    let ext = o.kind; const parts = []; const file = await during('Making your file', ps.length, async tick => {
       if (o.kind === 'pdf') return makePDF(ps, o, tick); if (o.kind === 'txt') return new Blob(['\ufeff' + ps.map(A().plain).join('\n\n')], { type: 'text/plain' }); if (o.kind === 'docx') return Files.word(ps.map(x => A().parasOf(x).map(a => a.join(' '))));
-      if (ps.length === 1) return picture(ps[0], o); ext = 'zip'; const pad = String(ps.length).length; return Files.zip(ps.length, async i => { tick(i + 1); return { name: `${o.name} ${String(i + 1).padStart(pad, '0')}.jpg`, data: await picture(ps[i], o) }; }); });
-    if (file) offer(file, `${o.name}.${ext}`, ...(o.cert ? [p(`Signed with the certificate of ${o.cert.name}. ${o.cert.self ? 'This certificate was made by its owner, so other PDF apps will show it as not trusted.' : 'Other PDF apps decide for themselves whether they trust its issuer.'}`, 'note')] : []));
+      if (ps.length === 1) return picture(ps[0], o); ext = 'zip'; const pad = String(ps.length).length; return Files.zip(ps.length, async i => { tick(i + 1); const name = `${o.name} ${String(i + 1).padStart(pad, '0')}.jpg`, data = await picture(ps[i], o); parts.push(new File([data], name, { type: 'image/jpeg' })); return { name, data }; }); });
+    if (file) send(file, `${o.name}.${ext}`, parts.length ? parts : null, ...(o.cert ? [p(`Signed with the certificate of ${o.cert.name}. ${o.cert.self ? 'This certificate was made by its owner, so other PDF apps will show it as not trusted.' : 'Other PDF apps decide for themselves whether they trust its issuer.'}`, 'note')] : []));
   }
 
   /* ---------- split and compress ---------- */
@@ -164,7 +173,7 @@ const Tools = (() => {
   const start = k => START[k]();
   function more() {
     const { doc } = A(), ps = docPages(), b = (t, f) => btn(t, f, { disabled: !ps.length });
-    A().sheet(h2('More for this file'), A().el('div', { className: 'acts menu' }, b('Fix crop and direction', () => { shut(); A().fitAgain(ps); }), b('Read text', () => A().askOCR(ps, () => A().showText(ps))), btn('Add another file', merge), b('Split into files', split), b('Make the file smaller', compress), b(doc.marks?.water ? 'Watermark (on)' : 'Watermark', watermark), b(doc.marks?.num ? 'Page numbers (on)' : 'Page numbers', numbers), b('Protect with a password', () => save(null, { kind: 'pdf', open: 'password' })), b('Save as photos', () => save(null, { kind: 'jpg' })), b('Save as Word or text', () => save(null, { kind: 'docx' })), btn('Name, folder, copy or delete', () => A().docMenu(doc))));
+    A().sheet(h2('More for this file'), A().el('div', { className: 'acts menu' }, b('Share as PDF', share), b('Fix crop and direction', () => { shut(); A().fitAgain(ps); }), b('Name from the document', () => { shut(); A().nameDoc(doc).catch(A().failed); }), b('Read text', () => A().askOCR(ps, () => A().showText(ps))), btn('Add another file', merge), b('Split into files', split), b('Make the file smaller', compress), b(doc.marks?.water ? 'Watermark (on)' : 'Watermark', watermark), b(doc.marks?.num ? 'Page numbers (on)' : 'Page numbers', numbers), b('Protect with a password', () => save(null, { kind: 'pdf', open: 'password' })), b('Save as photos', () => save(null, { kind: 'jpg' })), b('Save as Word or text', () => save(null, { kind: 'docx' })), btn('Name, folder, copy or delete', () => A().docMenu(doc))));
   }
 
   /* ---------- backup ---------- */
@@ -181,7 +190,7 @@ const Tools = (() => {
   async function restore(f) {
     const { Store, count, toast } = A(), z = await Files.unzip(f), j = z.get('trivista.json'); if (!j) throw new Error('this is not a TRIVISTA Scan backup file'); const meta = JSON.parse(await j.text());
     const blob = (n, type) => { const b = z.get('b/' + n); if (!b) throw new Error('the backup file is damaged'); return b.slice(0, b.size, type); }, open = v => Array.isArray(v) ? v.map(open) : v && typeof v === 'object' ? '$blob' in v ? blob(v.$blob, v.type) : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, open(x)])) : v;
-    const have = new Set((await Store.all('docs')).map(d => d.id)), docs = meta.docs.filter(d => /^[\w-]+$/.test(d.id) && !have.has(d.id)), ids = new Set(docs.map(d => d.id)), pages = meta.pages.filter(x => ids.has(x.doc) && /^[\w-]+$/.test(x.id)), pid = new Set(pages.map(x => x.id)), src = new Set(pages.map(x => x.src?.id)), old = new Set(await Store.keys('blobs'));
+    const have = new Set((await Store.all('docs')).map(d => d.id)), docs = meta.docs.filter(d => /^[\w-]+$/.test(d.id) && !have.has(d.id)), ids = new Set(docs.map(d => d.id)), pages = meta.pages.filter(x => ids.has(x.doc) && /^[\w-]+$/.test(x.id)), pid = new Set(pages.map(x => x.id)), src = new Set(pages.map(x => (x.src || x.was)?.id)), old = new Set(await Store.keys('blobs'));
     const ok = await during('Restoring', meta.keys.length + 1, async t => { let i = 0; for (const [k, n, type] of meta.keys) { t(++i); const s = String(k); if (old.has(k) || !(s.startsWith('sig:') || (s.startsWith('pdf:') && src.has(s.slice(4))) || pid.has(s.replace(/:[op]$/, '')))) continue; await Store.put('blobs', blob(n, type), k); } for (const x of pages) await Store.put('pages', open(x)); for (const d of docs) await Store.put('docs', open(d)); return true; });
     if (!ok) return; shut(); A().docs = await Store.all('docs'); settings(); toast(docs.length ? `${count(docs.length, 'file')} brought back${meta.docs.length > docs.length ? `, ${meta.docs.length - docs.length} already here` : ''}` : 'Everything in this backup is already here.');
   }
@@ -200,7 +209,7 @@ const Tools = (() => {
     for (const k of await Sign.list()) { const b = await Store.get('blobs', k); sigs.append(el('div', {}, el('img', { src: URL.createObjectURL(b), alt: 'Saved signature' }), btn('Delete', async e => { await Store.del('blobs', k); e.target.parentElement.remove(); }, { className: 'txt warn' }))); }
     box.replaceChildren(
       part('Look of the app', chips([['auto', 'Same as device'], ['light', 'Light'], ['dark', 'Dark']], [prefs.theme || 'auto'], v => { set('theme', v); theme(); })),
-      part('New scans', chips([['auto', 'Clear colour'], ['bw', 'Black and white'], ['grey', 'Grey'], ['photo', 'Original']], [prefs.look || 'auto'], v => set('look', v))),
+      part('New scans', chips([['auto', 'Clear colour'], ['bw', 'Black and white'], ['grey', 'Grey'], ['photo', 'Original']], [prefs.look || 'auto'], v => set('look', v)), check('Name files from the title on the first page', prefs.autoname !== false, v => set('autoname', v)), p('The title is read on your device. The text reader is downloaded once, about 7 MB.', 'note')),
       part('Saved files', h3('Quality'), chips(LEVELS.slice(0, 4), [prefs.out.quality], v => { prefs.out.quality = v; savePrefs(); }), h3('Paper size'), chips(SIZES, [prefs.out.size], v => { prefs.out.size = v; savePrefs(); }), p('No watermark is ever added unless you add your own, from More in a file.', 'note')),
       part('Languages for reading text', chips(A().LANGS, A().langs(), v => set('langs', v), true)),
       part('Saved signatures', sigs.children.length ? sigs : p('None yet. A signature you keep is stored only on this device. Anyone who can open this browser can use it, so delete it on a shared computer.', 'note'), sigs.children.length ? p('Stored only on this device. Anyone who can open this browser can use them.', 'note') : null),
@@ -209,5 +218,5 @@ const Tools = (() => {
       part('Privacy', p('Your files stay on this device. We do not upload, copy or keep them.'), acts(btn('Read the full disclaimer', A().showTerms))),
       part('About', el('img', { className: 'mark', src: 'mark.svg', alt: '', width: 56, height: 56 }), p(`TRIVISTA Scan ${VERSION}`), p('A product of TRIUMPHGCSP'), p('Credits: SSTECH SALEM COMMERCIALS PRIVATE LIMITED', 'note'), el('p', {}, 'Contact: ', A().mail()), h3('Source code'), p('Copyright © 2027 TRIUMPHGCSP. All rights reserved.'), el('p', {}, 'The code of this app can be read by anyone on GitHub. To reuse it, you need written permission from ', A().mail(), ' and must visibly credit TRIUMPHGCSP.'), link('github.com/triumphgcsp/TRIVISTAscan', 'https://github.com/triumphgcsp/TRIVISTAscan'), h3('Open source parts used'), p('TRIVISTA Scan is built with the free software below. Thank you to everyone who made it. Each part stays under its own licence.'), ...PARTS.flatMap(([g, list]) => [el('h3', { className: 'group', textContent: g }), el('ul', { className: 'parts' }, ...list.map(partRow))]), p('This software is based in part on the work of the Independent JPEG Group.', 'note')));
   }
-  return { save, watermark, numbers, settings, theme, start, more, makePDF, flatten };
+  return { save, share, watermark, numbers, settings, theme, start, more, makePDF, flatten };
 })();

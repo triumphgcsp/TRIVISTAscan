@@ -81,7 +81,7 @@ main{padding-bottom:calc(110px + env(safe-area-inset-bottom))}
 #pages img{max-width:100%;max-height:200px;display:block;box-shadow:0 1px 5px #0004}
 #pages small{display:block;font-size:14px;color:var(--dim);padding-top:4px}
 #pages small b{margin-left:8px;padding:2px 8px;border-radius:6px;background:#ffcc00;color:#14203a;font-weight:600}
-#refit{display:grid;gap:10px;justify-items:start;margin-top:10px}#refit[hidden]{display:none}#refit p{margin:0}#refit button{padding:0 20px;border-radius:22px;background:#14203a;color:#fff;font-weight:600}
+#refit,#photos{display:grid;gap:10px;justify-items:start;margin-top:10px}#refit[hidden],#photos[hidden]{display:none}#refit p,#photos p{margin:0}#photos div{display:flex;gap:8px;flex-wrap:wrap}#refit button,#photos [data-do=whiten]{padding:0 20px;border-radius:22px;background:#14203a;color:#fff;font-weight:600}
 #pages [aria-pressed=true] .pic{outline:5px solid var(--red);outline-offset:-5px}
 #pages [aria-pressed=true] small{color:var(--ink);font-weight:700}
 
@@ -157,3 +157,5 @@ textarea{width:100%;min-height:38dvh;font:16px/1.5 inherit;font-family:inherit;c
 #toast button{color:var(--sun);font-weight:700;padding:0 12px}
 @media(prefers-reduced-motion:no-preference){#flash.on{animation:f .35s}@keyframes f{0%{opacity:.85}100%{opacity:0}}}
 #toast{pointer-events:none}#toast button{pointer-events:auto;flex:none}
+
+.share{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.share button{border:1px solid var(--line,#8884);display:grid;justify-items:center;gap:6px;padding:12px 2px;border-radius:14px;font-size:13px;line-height:1.2;min-height:76px;align-content:center}.share svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}

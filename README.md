@@ -40,6 +40,10 @@ The full disclaimer and terms of use are in the app, under Settings and at the f
 - Writing hidden under a finger is not in the photo, so it cannot be brought back.
 - Clearing the site's data in the browser deletes the files. Save important ones as PDF or make a backup.
 - Replacing text covers the old line and prints a new one on top; it does not rewrite the PDF's own text. A page with a cover is saved as a picture, so that what is hidden is really gone.
+- PDF pages that are only a photo of paper can be cleaned like a scan with one tap, and put back later. Pages with real text are left alone unless you ask. Cleaned pages need their text read again to be searched.
+- Dark spots and shadows at the page edges are whitened. Part of a neighbouring sheet that has print on it can remain. Writing that a black spot fully covers cannot be brought back.
+- File names come from the title on the first page, read on the device. Without a clear title the date name stays. Names typed by hand are never changed.
+- Sharing opens the device's own list of apps with the file attached. Word and ZIP files are saved first where the browser cannot attach them.
 - Locked PDFs are opened as pictures. Crop, clean-up and erase turn a PDF page into a picture first.
 - A drawn or typed signature is an electronic signature, not a certified one. Checking a certificate signature shows whether the file changed and which name the certificate gives. It does not check the issuer's trust or cancelled certificates.
 - Certificates on USB tokens cannot be used from a browser. Only RSA certificates work, and no outside time stamp is added.

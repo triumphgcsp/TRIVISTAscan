@@ -456,6 +456,10 @@ function removeFingers(im) {
     const run = Math.max(on[1], on[2]) / 3 / h, run2 = Math.max(on[3], on[4]) / 3 / w, area = q.length / N;
     // a finger is a blob of limited width; a coloured band along a whole side is part of the page
     if (area < 0.0006 || area > 0.14 || deep < 3 || run > 0.45 || run2 > 0.5) continue;
+    // a finger lies on paper; a skin-coloured part of a printed picture has other colours around it
+    let round = 0, onPaper = 0; const mine = new Set(q);
+    for (let n = 0; n < q.length; n += 1) { const x = q[n] % w, y = (q[n] / w) | 0; for (const [X, Y] of [[x + 6, y], [x - 6, y], [x, y + 6], [x, y - 6]]) { if (X < 0 || Y < 0 || X >= w || Y >= h || mine.has(Y * w + X)) continue; const k = Y * w + X, hi = Math.max(ch[0][k], ch[1][k], ch[2][k]); round++; if ((hi - Math.min(ch[0][k], ch[1][k], ch[2][k])) / (hi + 1) < Math.max(0.14, t0 + 0.1)) onPaper++; } }
+    if (onPaper < round * 0.72) continue;
     any++; for (const j of q) mask[j] = 1;
   }
   if (!any) return 0;
@@ -500,16 +504,88 @@ function removeFingers(im) {
 }
 
 /* whitens the thin dark slivers of table that can remain along the cut edge */
-function trimEdges(im) {
+function trimEdges(im, P) {
   const { width: w, height: h, data: d } = im, reach = Math.round(Math.max(w, h) * 0.014);
   const go = (n, len, at) => { for (let a = 0; a < n; a++) {
     let k = 0, lit = 0;
     while (k < reach && lit < 3) { const i = at(a, k); lit = d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11 > 205 ? lit + 1 : 0; k++; }
-    if (lit < 3 || k <= 3) continue;
+    if (lit < 3 || k <= 3) continue; if (P?.art) { const i = at(a, 1) / 4, x = i % w, y = (i / w) | 0; if (P.art[Math.min(P.gh - 1, y / P.cell | 0) * P.gw + Math.min(P.gw - 1, x / P.cell | 0)] > 0.3) continue; }
     for (let j = 0; j < k; j++) { const i = at(a, j); d[i] = d[i + 1] = d[i + 2] = 255; }
   } };
   go(w, h, (a, k) => (k * w + a) * 4); go(w, h, (a, k) => ((h - 1 - k) * w + a) * 4);
   go(h, w, (a, k) => (a * w + k) * 4); go(h, w, (a, k) => (a * w + w - 1 - k) * 4);
+}
+
+/* Cleans the border of a finished page: shadows, dark gaps and bits of what lay around the sheet turn white.
+   Works on what touches the end of the page. Pen strokes, print and stamps are thin, so they are told apart and stay.
+   Anything that reaches further in than a border, such as a printed picture, is left alone. */
+function cleanBorder(im, P) {
+  const { width: W, height: H, data: d } = im, k = Math.min(1, 800 / Math.max(W, H)), w = Math.round(W * k), h = Math.round(H * k), N = w * h, S = Math.min(w, h);
+  const c0 = canvasOf(W, H); c0.getContext('2d').putImageData(im, 0, 0); const s = pixels(c0, w, h).data, g = new Float32Array(N), sat = new Uint8Array(N);
+  for (let i = 0; i < N; i++) { const a = s[i * 4], b = s[i * 4 + 1], c = s[i * 4 + 2]; g[i] = a * 0.3 + b * 0.59 + c * 0.11; sat[i] = Math.max(a, b, c) - Math.min(a, b, c) > 70 ? 1 : 0; }
+  const r = Math.round(Math.max(w, h) / 130), bare = spread(spread(g, w, h, r, false), w, h, r, true), dirt = new Uint8Array(N), gone = new Uint8Array(N), seen = new Uint8Array(N), stack = new Int32Array(N);
+  const walk = (i, on) => {
+    const list = []; let n = 0; stack[n++] = i; seen[i] = 1;
+    while (n) { const j = stack[--n], x = j % w, y = (j / w) | 0; list.push(j); for (let Y = Math.max(0, y - 1); Y <= Math.min(h - 1, y + 1); Y++) for (let X = Math.max(0, x - 1); X <= Math.min(w - 1, x + 1); X++) { const q = Y * w + X; if (on[q] && !seen[q]) { seen[q] = 1; stack[n++] = q; } } }
+    return list;
+  };
+  const rim = []; for (let e = 0; e < 0.016 * S; e++) { for (let x = 0; x < w; x++) rim.push(e * w + x, (h - 1 - e) * w + x); for (let y = 0; y < h; y++) rim.push(y * w + e, y * w + w - 1 - e); }
+  const depth = j => { const x = j % w, y = (j / w) | 0; return Math.min(x, y, w - 1 - x, h - 1 - y); };
+  let any = 0;
+  // 1. broad dark or grey areas that come in from the end of the page
+  const dim = new Uint8Array(N); for (let i = 0; i < N; i++) dim[i] = bare[i] < 240 ? 1 : 0;
+  for (const i of rim) {
+    if (!dim[i] || seen[i]) continue; const list = walk(i, dim); let deep = 0, colour = 0, x0 = w, x1 = 0, y0 = h, y1 = 0;
+    for (const j of list) { const x = j % w, y = (j / w) | 0; deep = Math.max(deep, depth(j)); colour += sat[j]; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+    const band = colour > list.length * 0.5 && Math.max((x1 - x0) / w, (y1 - y0) / h) > 0.6; // a printed colour band
+    let print = 0; for (const j of list) print += bare[j] - g[j];
+    if (band || deep > 0.26 * S || (deep > 0.1 * S && (colour > list.length * 0.15 || print > list.length * 7))) continue; // deep and smooth is a shadow, deep and detailed is a picture
+    any++; for (const j of list) dirt[j] = 1;
+  }
+  // 2. thin straight lines that run off the page close to its side or across a corner: the gap beside the next sheet, or a fold
+  seen.fill(0); const thin = new Uint8Array(N); for (let i = 0; i < N; i++) thin[i] = bare[i] - g[i] > 14 ? 1 : 0;
+  const near = new Uint8Array(N); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const a = Math.min(x, w - 1 - x) / w, b = Math.min(y, h - 1 - y) / h; near[y * w + x] = Math.min(a, b) < 0.07 || a + b < 0.3 ? 1 : 0; }
+  for (const i of rim) {
+    if (!thin[i] || seen[i]) continue; const list = walk(i, thin); if (list.length < 0.05 * S || list.some(j => !near[j])) continue;
+    let hug = 0, x0 = w, x1 = 0, y0 = h, y1 = 0; for (const j of list) { const x = j % w, y = (j / w) | 0; hug = Math.max(hug, depth(j)); x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+    if (Math.max(x1 - x0, y1 - y0) > 0.15 * S && (hug < 0.05 * S || (hug < 0.3 * S && Math.min(x1 - x0, y1 - y0) > 0.15 * S && list.filter(j => depth(j) > 0.05 * S).length < list.length * 0.05))) { any++; for (const j of list) gone[j] = 1; continue; }
+    let mx = 0, my = 0, xx = 0, xy = 0, yy = 0; for (const j of list) { mx += j % w; my += (j / w) | 0; } mx /= list.length; my /= list.length;
+    for (const j of list) { const x = j % w - mx, y = ((j / w) | 0) - my; xx += x * x; xy += x * y; yy += y * y; }
+    const a = 0.5 * Math.atan2(2 * xy, xx - yy), c = Math.cos(a), q = Math.sin(a), n = list.length, wide = Math.sqrt(Math.max(0, (xx * q * q - 2 * xy * c * q + yy * c * c) / n)), long = Math.sqrt((xx * c * c + 2 * xy * c * q + yy * q * q) / n) * 3.46;
+    if (long < 0.07 * S || wide > 0.006 * S || long < wide * 14) continue;
+    any++; for (const j of list) gone[j] = 1;
+    // when it crosses the whole side or corner, what lies beyond it is another sheet
+    const at = (x, y) => (x - mx) * -q + (y - my) * c, mid = at(w / 2, h / 2) > 0 ? 1 : -1, ends = []; let lo = 1e9, hi = -1e9; for (const j of list) { const t = (j % w - mx) * c + (((j / w) | 0) - my) * q; if (t < lo) { lo = t; ends[0] = j; } if (t > hi) { hi = t; ends[1] = j; } }
+    if (depth(ends[0]) > 3 || depth(ends[1]) > 3) continue;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (at(x, y) * mid < 0) gone[y * w + x] = 1;
+  }
+  // 3. a folded corner: a line from side to side, even where it runs into print
+  const mark = (x, y) => { for (const [a, b] of [[0, 0], [1, 0], [0, 1]]) { const j = (y + b) * w + x + a; if (x + a < w && y + b < h && thin[j]) return 1; } return 0; };
+  for (const [cx, cy] of [[0, 0], [1, 0], [1, 1], [0, 1]]) {
+    let top = 0.62, pick = null;
+    for (let a = 0.04; a < 0.34; a += 0.006) for (let b = 0.04; b < 0.34; b += 0.006) {
+      const A = a * S, B = b * S; if (A / B > 4 || B / A > 4) continue; const n = Math.ceil(Math.hypot(A, B) / 2), part = [0, 0, 0];
+      for (let t = 0; t < n; t++) { const u = (t + 0.5) / n, x = Math.round(A * u), y = Math.round(B * (1 - u)); part[Math.min(2, u * 3 | 0)] += mark(cx ? w - 1 - x : x, cy ? h - 1 - y : y); }
+      const all = (part[0] + part[1] + part[2]) / n; if (all > top && Math.min(...part) > n * 0.13) { top = all; pick = [A, B]; }
+    }
+    if (!pick) continue; const [A, B] = pick, m = 1 + 5 / Math.min(A, B); let busy = 0, all = 0;
+    for (let y = 0; y < B; y++) for (let x = 0; x < A; x++) if (x / A + y / B < 2 - m) { all++; busy += thin[(cy ? h - 1 - y : y) * w + (cx ? w - 1 - x : x)]; }
+    if (busy > all * 0.12) continue; any++; // print in the corner: not a fold
+    for (let y = 0; y <= B * m; y++) for (let x = 0; x <= A * m; x++) if (x / A + y / B < m) gone[(cy ? h - 1 - y : y) * w + (cx ? w - 1 - x : x)] = 1;
+  }
+  if (!any) return 0;
+  const grow = (m, r) => { const b = blur(Float32Array.from(m), w, h, r); return b.map(v => Math.min(1, v * 3)); };
+  const A = grow(dirt, 4), B = grow(gone, 2);
+  for (let y = 0, i = 0; y < H; y++) {
+    const fy = clamp((y + 0.5) * k - 0.5, 0, h - 1.001), yi = fy | 0, ty = fy - yi;
+    for (let x = 0; x < W; x++, i += 4) {
+      const fx = clamp((x + 0.5) * k - 0.5, 0, w - 1.001), xi = fx | 0, tx = fx - xi, j = yi * w + xi; if (!(A[j] || B[j] || A[j + w + 1] || B[j + w + 1] || A[j + 1] || B[j + 1] || A[j + w] || B[j + w])) continue;
+      const at = a => (a[j] * (1 - tx) + a[j + 1] * tx) * (1 - ty) + (a[j + w] * (1 - tx) + a[j + w + 1] * tx) * ty, keep = P?.art ? 1 - clamp(P.art[Math.min(P.gh - 1, y / P.cell | 0) * P.gw + Math.min(P.gw - 1, x / P.cell | 0)] * 2, 0, 1) : 1, a = at(A) * keep, b = at(B) * keep, p = at(bare);
+      const m = d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11, ink = p < 120 ? 0 : clamp((p - m - 12) / 40, 0, 1) * clamp((p - 120) / 40, 0, 1); // writing that lies in the shadow stays
+      for (let c = 0; c < 3; c++) { let v = d[i + c]; v += ((1 - ink) * 255 + ink * Math.min(255, v * 250 / Math.max(p, 1)) - v) * a; d[i + c] = v + (255 - v) * b; }
+    }
+  }
+  return any;
 }
 
 /* ---------- book pages ---------- */
@@ -574,8 +650,21 @@ function paper(im) {
     const tint = Math.max(Math.abs(g[0][i] / si - g[0][best] / sb), Math.abs(g[2][i] / si - g[2][best] / sb));
     from[i] = ratio < 0.42 || (ratio < 0.88 && tint > 0.03) ? best : i;
   }
-  g = g.map(c => { const o = new Float32Array(n); for (let i = 0; i < n; i++) o[i] = c[from[i]]; return blur(blur(o, gw, gh, 1), gw, gh, 1); });
-  return { g, gw, gh, cell };
+  // a printed colour, such as the head of a stamp paper, is not a tint of the light: take the paper from around it
+  const red = new Float32Array(n), blue = new Float32Array(n); for (let i = 0; i < n; i++) { const t = g[0][i] + g[1][i] + g[2][i] + 1; red[i] = g[0][i] / t; blue[i] = g[2][i] / t; }
+  const mid = a => Float32Array.from(a).sort()[n >> 1], r0 = mid(red), b0 = mid(blue), known = new Uint8Array(n); let few = 0;
+  for (let i = 0; i < n; i++) known[i] = Math.abs(red[i] - r0) < 0.026 && Math.abs(blue[i] - b0) < 0.026 ? 1 : 0;
+  // a picture has patches in the paper's own tint: what lies between its colours belongs to it
+  const near = (m, v, R) => { const o = new Uint8Array(n); for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) for (let Y = Math.max(0, y - R); Y <= Math.min(gh - 1, y + R) && !o[y * gw + x]; Y++) for (let X = Math.max(0, x - R); X <= Math.min(gw - 1, x + R); X++) if (m[Y * gw + X] === v) { o[y * gw + x] = 1; break; } return o; };
+  const wide = near(known, 0, 3), back = near(wide, 0, 3); for (let i = 0; i < n; i++) { if (!back[i]) known[i] = 0; few += known[i]; }
+  if (few < n * 0.45) known.fill(1);
+  g = g.map(c => {
+    const o = new Float32Array(n), ok = Uint8Array.from(known); for (let i = 0; i < n; i++) o[i] = c[known[from[i]] || few < n * 0.45 ? from[i] : i];
+    for (let left = 1, guard = 0; left && guard < 99; guard++) { left = 0; const was = Uint8Array.from(ok); for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) { const i = y * gw + x; if (was[i]) continue; let t = 0, m = 0; for (let Y = Math.max(0, y - 2); Y <= Math.min(gh - 1, y + 2); Y++) for (let X = Math.max(0, x - 2); X <= Math.min(gw - 1, x + 2); X++) if (was[Y * gw + X]) { t += o[Y * gw + X]; m++; } if (m) { o[i] = t / m; ok[i] = 1; } else left++; } }
+    return blur(blur(o, gw, gh, 1), gw, gh, 1);
+  });
+  const art = Float32Array.from(near(near(known, 1, 3), 0, 3)); // only wide ones: a strip of table beside the sheet is not a picture
+  return { g, gw, gh, cell, art: few < n ? blur(art, gw, gh, 1) : null }; // art: where the page is a printed picture
 }
 
 function clean(im, filter, bright, contrast) {
@@ -589,7 +678,7 @@ function clean(im, filter, bright, contrast) {
     if (filter !== 'photo' && filter !== 'bw') v = 255 * Math.pow(clamp(v / 255, 0, 1), 1.3); // firmer ink
     lut[i] = (v - 128) * k + 128 + bright * 1.6;
   }
-  const row = new Float32Array(w * 3);
+  const row = new Float32Array(w * 3), art = P && filter === 'auto' && P.art, soft = new Float32Array(w);
   for (let y = 0, i = 0; y < h; y++) {
     if (flat) {
       const { g, gw, gh, cell } = P, fy = clamp((y + 0.5) / cell - 0.5, 0, gh - 1), y0 = fy | 0, y1 = Math.min(gh - 1, y0 + 1), ty = fy - y0;
@@ -599,6 +688,7 @@ function clean(im, filter, bright, contrast) {
           const G = g[c], v = (G[y0 * gw + x0] * (1 - tx) + G[y0 * gw + x1] * tx) * (1 - ty) + (G[y1 * gw + x0] * (1 - tx) + G[y1 * gw + x1] * tx) * ty;
           row[x * 3 + c] = 240 / Math.max(24, v);
         }
+        if (art) soft[x] = (art[y0 * gw + x0] * (1 - tx) + art[y0 * gw + x1] * tx) * (1 - ty) + (art[y1 * gw + x0] * (1 - tx) + art[y1 * gw + x1] * tx) * ty;
       }
     }
     for (let x = 0; x < w; x++, i += 4) {
@@ -608,13 +698,15 @@ function clean(im, filter, bright, contrast) {
         d[i] = d[i + 1] = d[i + 2] = lut[(r * 0.3 + g * 0.59 + b * 0.11) | 0];
       } else {
         if (filter === 'auto' || filter === 'board') { // keep inks and stamps lively
-          const s = filter === 'board' ? 1.7 : 1.2, m = r * 0.3 + g * 0.59 + b * 0.11;
+          const s = filter === 'board' ? 1.7 : 1.2 - soft[x] * 0.35, m = r * 0.3 + g * 0.59 + b * 0.11;
           r = clamp(m + (r - m) * s, 0, 255); g = clamp(m + (g - m) * s, 0, 255); b = clamp(m + (b - m) * s, 0, 255);
         }
         d[i] = lut[r | 0]; d[i + 1] = lut[g | 0]; d[i + 2] = lut[b | 0];
+        if (soft[x] > 0.02) { const t = soft[x] * 0.75, up = 1.06; d[i] += (r * up - d[i]) * t; d[i + 1] += (g * up - d[i + 1]) * t; d[i + 2] += (b * up - d[i + 2]) * t; } // printed pictures keep their own soft colours
       }
     }
   }
+  return P;
 }
 
 /* paints strokes over with the paper colour just around them */
@@ -706,13 +798,14 @@ const jobs = {
     return { ...pages[0], found };
   },
 
-  async render({ blob, quad, bend, fingers, turns, filter, bright, contrast, strokes }) {
+  async render({ blob, quad, bend, fingers, edges, turns, filter, bright, contrast, strokes }) {
     const bm = await createImageBitmap(blob), src = pixels(bm, bm.width, bm.height); bm.close();
     const [W, H] = sheetSize(quad, src.width, src.height);
     let im = warp(src, quad, W, H, bend);
     const hidden = fingers === false ? 0 : removeFingers(im);
-    clean(im, filter, bright || 0, contrast || 0);
-    if (filter !== 'photo' && fingers !== false) trimEdges(im);
+    const P = clean(im, filter, bright || 0, contrast || 0);
+    if (filter !== 'photo' && filter !== 'board' && (edges || fingers !== false)) cleanBorder(im, P);
+    if (filter !== 'photo' && (edges || fingers !== false)) trimEdges(im, P);
     if (strokes && strokes.length) erase(im, strokes);
     im = rotate(im, turns);
     const page = await jpeg(im, 0.85), c = canvasOf(im.width, im.height);

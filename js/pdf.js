@@ -28,10 +28,31 @@ const Pdf = (() => {
     const paras = []; let last = null; for (const l of lines) { const t = l.words.map(w => w.t).join(' '); if (last && l.y0 - last.y1 < (l.y1 - l.y0) * 0.75 && l.y0 > last.y0) paras.at(-1).push(t); else paras.push([t]); last = l; }
     return { lines, paras };
   }
+  /* is this page only a picture, such as a phone photo or a scan? Gives the picture's size along its long side, or 0 for a page with real text.
+     Text that a scanner app hid behind the picture does not count */
+  async function pictureSide(page) {
+    const V = await view(), O = V.OPS, { fnArray: F, argsArray: a } = await page.getOperatorList(), one = page.getViewport({ scale: 1 }), all = one.width * one.height, stack = []; let m = one.transform, mode = 0, area = 0, side = 0, words = 0;
+    for (let i = 0; i < F.length; i++) {
+      const f = F[i], g = a[i];
+      if (f === O.save) stack.push([m, mode]); else if (f === O.restore) { if (stack.length) [m, mode] = stack.pop(); } else if (f === O.transform) m = V.Util.transform(m, g);
+      else if (f === O.paintFormXObjectBegin) { stack.push([m, mode]); if (g?.[0]) m = V.Util.transform(m, g[0]); } else if (f === O.paintFormXObjectEnd) { if (stack.length) [m, mode] = stack.pop(); }
+      else if (f === O.setTextRenderingMode) mode = g[0];
+      else if (f === O.showText || f === O.showSpacedText || f === O.nextLineShowText) { if (mode !== 3 && mode !== 7) words++; }
+      else if (f === O.paintImageXObject || f === O.paintInlineImageXObject) { const w = g[1] || g[0]?.width, h = g[2] || g[0]?.height, W = Math.hypot(m[0], m[1]), H = Math.hypot(m[2], m[3]); area += Math.min(all, W * H); if (w && W > one.width * 0.3) side = Math.max(side, Math.max(w / W, h / H) * Math.max(one.width, one.height)); }
+    }
+    return area > all * 0.7 && words < 4 && side > 300 ? Math.round(side) : 0;
+  }
+  /* paper that is not white yet: grey, beige or in shadow. Colour pictures of other things do not count */
+  function isDull(c) {
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data, L = [], S = []; for (let i = 0; i < d.length; i += 28) { L.push(d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11); S.push(Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2])); }
+    L.sort((a, b) => a - b); S.sort((a, b) => a - b); const n = L.length; return L[n >> 1] > 80 && S[n >> 1] < 75 && (L[n * 0.3 | 0] < 236 || S[n >> 1] > 14);
+  }
+  /* the same for a page that was opened before the app could tell */
+  async function look(p) { const page = await (await source(p.src.id)).getPage(p.src.n + 1), photo = await pictureSide(page).catch(() => 0); page.cleanup(); let dull = false; if (photo && p.thumb) { const b = await createImageBitmap(p.thumb), c = document.createElement('canvas'); c.width = b.width; c.height = b.height; c.getContext('2d').drawImage(b, 0, 0); b.close(); dull = isDull(c); } return { photo, dull }; }
   /* picture of an imported page for the screen, with its text */
   async function render(p) {
     const doc = await source(p.src.id), page = await doc.getPage(p.src.n + 1), { c, v } = await paint(page, p.turns, 2200), page64 = await jpg(c), k = 360 / 2200, t = document.createElement('canvas'); t.width = c.width * k; t.height = c.height * k; const x = t.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(c, 0, 0, t.width, t.height);
-    const text = await words(page, v).catch(() => null), n = text ? text.lines.reduce((s, l) => s + l.words.length, 0) : 0; const out = { page: page64, thumb: await jpg(t, 0.8), w: c.width, h: c.height, text: n > 2 ? { ...text, langs: 'pdf', own: true } : null }; page.cleanup(); c.width = 0; return out;
+    const text = await words(page, v).catch(() => null), n = text ? text.lines.reduce((s, l) => s + l.words.length, 0) : 0; const out = { page: page64, thumb: await jpg(t, 0.8), w: c.width, h: c.height, text: n > 2 ? { ...text, langs: 'pdf', own: true } : null, photo: await pictureSide(page).catch(() => 0) }; out.dull = !!out.photo && isDull(t); page.cleanup(); c.width = 0; return out;
   }
   async function raster(p, side) { const page = await (await source(p.src.id)).getPage(p.src.n + 1), { c } = await paint(page, p.turns, side); page.cleanup(); return c; }
 
@@ -156,5 +177,5 @@ const Pdf = (() => {
     }
     return out;
   }
-  return { bring, render, raster, assemble, readCert, check, view, lib, forgeLib, openData, paint, jpg };
+  return { look, bring, render, raster, assemble, readCert, check, view, lib, forgeLib, openData, paint, jpg };
 })();
