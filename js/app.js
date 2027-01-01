@@ -98,7 +98,25 @@ async function faceOf(p) {
   return new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
 }
 const face = async p => { try { p.face = await faceOf(p); await savePage(p); if (doc && p.doc === doc.id) tile(p); } catch (e) { failed(e); } };
-const turnPage = p => setPage(p, { turns: p.turns + 1, items: Items.turn(p.items) });
+const turnPage = p => setPage(p, { turns: p.turns + 1, items: Items.turn(p.items), manual: true });
+/* finds the paper again on pages that are already here. Pages changed by hand, whole photos and book halves stay as they are */
+const FIT = 2, canFit = p => !p.src && p.fingers && !p.manual && !p.half && !p.strokes?.length && !p.items?.length && !p.card;
+async function fitAgain(ps) {
+  const d = doc, old = []; let left = 0, look = 0, n = 0; const sizes = new Map();
+  for (const p of ps) if (!p.src) sizes.set(p.id, (await Store.get('blobs', p.id + ':o'))?.size);
+  const twin = p => { const i = ps.indexOf(p), s = sizes.get(p.id); return s && [ps[i - 1], ps[i + 1]].some(q => q && sizes.get(q.id) === s); }; // two halves of one book photo
+  for (const p of ps) {
+    if (!canFit(p) || twin(p)) { left++; if (p.fit !== FIT) { p.fit = FIT; await savePage(p); } continue; }
+    await queue(async () => {
+      info(`Fixing page ${++n} of ${ps.length - left}`); const f = await work('find', { blob: await Store.get('blobs', p.id + ':o') });
+      old.push([p, { quad: p.quad, bend: p.bend, turns: p.turns, found: p.found }]); Object.assign(p, { quad: f.quad, bend: f.bend, turns: f.turns, found: f.found, fit: FIT }); if (!f.found) look++;
+      await render(p, d);
+    }).catch(failed);
+  }
+  if (doc === d) drawDoc();
+  const say = (old.length ? `${count(old.length, 'page')} fixed` : 'Nothing to fix') + (left ? `, ${left} left as ${left === 1 ? 'it was' : 'they were'}` : '') + '.' + (look ? ` Please look at the ${look === 1 ? 'page' : look + ' pages'} marked check crop.` : '');
+  toast(say, old.length ? 'Undo' : null, () => old.forEach(([p, o]) => queue(async () => { Object.assign(p, o); await render(p, d); }).catch(failed)), 12000);
+}
 /* adds photos one by one: store the photo, find the page, straighten, clean */
 function addPhotos(blobs, { mode = 'page', whole = false, d = doc } = {}) {
   let bad = 0, done = 0; const n = blobs.length;
@@ -107,7 +125,7 @@ function addPhotos(blobs, { mode = 'page', whole = false, d = doc } = {}) {
     try { r = await work('ingest', { blob, book: mode === 'book', whole }); }
     catch (e) { bad++; console.error(e); return; }
     for (const pg of r.pages) {
-      const p = { id: uid(), doc: d.id, quad: pg.quad, bend: pg.bend, turns: pg.turns, found: r.found, filter: whole ? 'photo' : mode === 'board' ? 'board' : mode === 'card' ? 'photo' : prefs.look || 'auto', fingers: !whole, bright: 0, contrast: 0, strokes: [], w: 0, h: 0, card: mode === 'card' };
+      const p = { id: uid(), doc: d.id, quad: pg.quad, bend: pg.bend, turns: pg.turns, found: r.found, fit: FIT, half: mode === 'book', filter: whole ? 'photo' : mode === 'board' ? 'board' : mode === 'card' ? 'photo' : prefs.look || 'auto', fingers: !whole, bright: 0, contrast: 0, strokes: [], w: 0, h: 0, card: mode === 'card' };
       await Store.put('blobs', r.original, p.id + ':o'); await savePage(p);
       d.order.push(p.id); await saveDoc(d);
       if (d === doc) { pages.set(p.id, p); tile(p); }
@@ -130,7 +148,7 @@ async function addPDF(file, d = doc) {
 function pictureFirst(p, then) {
   if (!p.src) return then();
   sheet(el('h2', { textContent: 'Turn this page into a picture?' }), el('p', { textContent: 'Crop, Look and Remove marks work on pictures. The page will look the same, but its letters will no longer be sharp at every zoom, and its text must be read again to be searched.' }), el('div', { className: 'acts' }, el('button', { className: 'do', textContent: 'Turn into a picture', onclick: async () => {
-    $('#sheet').close(); await busy(queue(async () => { const c = await Pdf.raster({ ...p, turns: 0 }, 2600); await Store.put('blobs', await Pdf.jpg(c, 0.93), p.id + ':o'); p.src = null; p.filter = 'photo'; p.quad = [[0, 0], [1, 0], [1, 1], [0, 1]]; await render(p); }).catch(failed)); then();
+    $('#sheet').close(); await busy(queue(async () => { const c = await Pdf.raster({ ...p, turns: 0 }, 2600); await Store.put('blobs', await Pdf.jpg(c, 0.93), p.id + ':o'); p.src = null; p.manual = true; p.filter = 'photo'; p.quad = [[0, 0], [1, 0], [1, 1], [0, 1]]; await render(p); }).catch(failed)); then();
   } }), el('button', { textContent: 'Leave it', onclick: () => $('#sheet').close() })));
 }
 const setPage = (p, change, draw = true) => { Object.assign(p, change); return draw ? queue(() => render(p)).catch(failed) : savePage(p); };
@@ -220,7 +238,7 @@ function makeTile(p) {
 function fillTile(p, i) {
   const li = $('#p-' + p.id), pic = $('.pic', li), b = $('button', li);
   if (p.thumb) { const u = thumbURL(p), im = $('img', pic); if (!im) pic.replaceChildren(el('img', { src: u, alt: '', loading: 'lazy' })); else if (im.src !== u) im.src = u; } else pic.textContent = 'Cleaning…';
-  $('small', li).textContent = `${i + 1}${p.found === false && p.fingers ? ' · check crop' : ''}`; b.setAttribute('aria-label', `Page ${i + 1}`);
+  $('small', li).replaceChildren(String(i + 1), ...(p.found === false && p.fingers ? [el('b', { textContent: 'check crop' })] : [])); b.setAttribute('aria-label', `Page ${i + 1}`);
   if (picking) b.setAttribute('aria-pressed', picked.has(p.id)); else b.removeAttribute('aria-pressed');
 }
 function tile(p) { // update one page without redrawing hundreds
@@ -232,6 +250,7 @@ function drawDoc() {
   if (!doc) return;
   $('#docname').value = doc.name; const box = $('#pages');
   const want = doc.order.map(i => pages.get(i)).filter(Boolean);
+  const again = !picking && want.some(p => p.fit !== FIT && canFit(p)); if (again && $('#refit').hidden) scrollTo(0, 0); $('#refit').hidden = !again;
   box.replaceChildren(...want.map(p => $('#p-' + p.id) || makeTile(p))); want.forEach(fillTile);
   $('#docfoot').hidden = picking; $('#picknav').hidden = !picking; $('#pick').textContent = picking ? 'Done' : 'Select';
   info();
@@ -252,8 +271,8 @@ async function splitPages(ps) {
   if (ps.some(p => p.src)) return toast('Split book works on photos. Open the page and turn it into a picture first.');
   for (const p of ps) await queue(async () => {
     const blob = await Store.get('blobs', p.id + ':o'), two = await work('split', { blob, quad: p.quad });
-    const q = { ...p, id: uid(), ...two[1], strokes: [], items: [], w: 0, thumb: null, face: null, text: null };
-    Object.assign(p, two[0], { strokes: [], items: [] });
+    const q = { ...p, id: uid(), ...two[1], half: true, strokes: [], items: [], w: 0, thumb: null, face: null, text: null };
+    Object.assign(p, two[0], { half: true, strokes: [], items: [] });
     await Store.put('blobs', blob, q.id + ':o'); await savePage(q); pages.set(q.id, q);
     doc.order.splice(doc.order.indexOf(p.id) + 1, 0, q.id); await saveDoc(doc); drawDoc();
     await render(p); await render(q);
@@ -307,7 +326,7 @@ async function live() {
       x.drawImage(v, 0, 0, c.width, c.height);
       const f = await watch('detect', { image: x.getImageData(0, 0, c.width, c.height) }).catch(() => null);
       if (!stream) break;
-      const q = f && f.quad, box = $('.finder').getBoundingClientRect(), s = Math.min(box.width / v.videoWidth, box.height / v.videoHeight);
+      const q = f && f.ends < 2 ? f.quad : null, box = $('.finder').getBoundingClientRect(), s = Math.min(box.width / v.videoWidth, box.height / v.videoHeight);
       const o = $('#outline'); o.style.width = v.videoWidth * s + 'px'; o.style.height = v.videoHeight * s + 'px';
       $('polygon', o).setAttribute('points', q ? q.map(p => p.map(n => (n * 100).toFixed(2)).join()).join(' ') : '');
       const move = q && lastQuad ? Math.max(...q.map((p, i) => Math.hypot(p[0] - lastQuad[i][0], p[1] - lastQuad[i][1]))) : 1;
@@ -409,13 +428,13 @@ async function startCrop() {
   box.replaceChildren(poly, ...hs); place(); $('#pagefoot').hidden = true;
   const flat = el('button', { textContent: 'Flatten curve', hidden: !p.bend, 'aria-pressed': !!p.bend, onclick() { const on = !draft.bend; draft.bend = on ? ts.found || p.bend : null; this.setAttribute('aria-pressed', on); outline(); } });
   $('#tools').replaceChildren(
-    el('button', { textContent: 'Find page', onclick: async () => { const f = await work('find', { blob }); if (!f || !draft) return toast('No clear paper edge found. Drag the corners by hand.'); Object.assign(draft, f, { found: f.bend, moved: true }); flat.hidden = !f.bend; flat.setAttribute('aria-pressed', !!f.bend); place(); } }),
-    el('button', { textContent: 'Whole photo', onclick: () => { Object.assign(draft, { quad: [[0, 0], [1, 0], [1, 1], [0, 1]], bend: null, turns: 0, moved: true }); flat.hidden = true; place(); } }), flat,
+    el('button', { textContent: 'Find page', onclick: async () => { const f = await work('find', { blob }); if (!draft) return; if (!f.found) toast('The paper edge is not clear here. Check the corners and drag them if needed.'); Object.assign(draft, { quad: f.quad, bend: f.bend, turns: f.turns, found: f.bend, moved: true }); flat.hidden = !f.bend; flat.setAttribute('aria-pressed', !!f.bend); place(); } }),
+    el('button', { textContent: 'Whole photo', onclick: () => { const c = [[0, 0], [1, 0], [1, 1], [0, 1]], far = k => draft.quad.reduce((s, q, i) => s + Math.hypot(q[0] - c[(i + k) % 4][0], q[1] - c[(i + k) % 4][1]), 0), k = [0, 1, 2, 3].sort((a, b) => far(a) - far(b))[0]; Object.assign(draft, { quad: [0, 1, 2, 3].map(i => c[(i + k) % 4]), bend: null, moved: true }); flat.hidden = true; place(); } }), flat,
     el('button', { textContent: 'Cancel', onclick: () => setTool('') }),
     el('button', { textContent: 'Apply crop', 'aria-pressed': true, onclick: () => {
       const q = draft.quad, bad = q.some((a, i) => { const b = q[(i + 1) % 4], c = q[(i + 2) % 4]; return (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]) <= 0.002; });
       if (bad) return toast('The corners cross each other. Move them so they surround the page.');
-      const ch = { quad: q, bend: draft.bend, turns: draft.turns, strokes: draft.moved ? [] : p.strokes, items: draft.moved ? [] : p.items, found: true }; setTool(''); busy(setPage(p, ch));
+      const ch = { quad: q, bend: draft.bend, turns: draft.turns, strokes: draft.moved ? [] : p.strokes, items: draft.moved ? [] : p.items, found: true, manual: true }; setTool(''); busy(setPage(p, ch));
     } }));
 }
 /* erase: paint over marks with the paper colour */
@@ -567,6 +586,7 @@ const acts = {
   'p-move': () => { if (!need(1)) return; if (picked.size === doc.order.length) return toast('All pages are selected, so there is nowhere to move them.'); moving = true; info(); scrollTo({ top: 0 }); toast('Tap a page to put them before it', 'To the end', async () => { if (!moving) return; moving = false; doc.order = [...doc.order.filter(i => !picked.has(i)), ...doc.order.filter(i => picked.has(i))]; await saveDoc(doc); drawDoc(); }, 30000); },
   'p-turn': () => need(1) && chosen().forEach(turnPage),
   'p-look': () => need(1) && sheet(el('h2', { textContent: 'Look for ' + count(picked.size, 'page') }), chips(LOOKS, [], v => { const ps = chosen().filter(p => !p.src); ps.forEach(p => setPage(p, { filter: v })); $('#sheet').close(); if (!ps.length) toast('Looks work on scanned pages and photos.'); })),
+  refit: () => { $('#refit').hidden = true; return fitAgain(doc.order.map(i => pages.get(i))); }, 'p-fit': () => need(1) && fitAgain(chosen()),
   'p-split': () => need(1) && splitPages(chosen()),
   'p-join': () => { if (picked.size < 2 || picked.size > 4) return toast('Select 2 to 4 pages, such as the front and back of a card.'); joinPages(chosen()).catch(failed); },
   'p-delete': () => { if (!need(1)) return; const ids = [...picked]; picked.clear(); picking = false; remove(ids); },
@@ -589,7 +609,7 @@ addEventListener('keydown', e => { if ($('#page').hidden || tool || $('#sheet').
 document.addEventListener('visibilitychange', () => { if (!document.hidden && location.hash === '#camera' && stream && stream.getVideoTracks()[0].readyState === 'ended') { closeCam(); openCam(); } });
 addEventListener('hashchange', () => route().catch(failed));
 
-window.App = { $, $$, el, sheet, toast, chips, size, count, clamp, uid, prefs, savePrefs, Store, queue, work, failed, info, ask, savePage, saveDoc, face, flat, plain, parasOf, ready, readAll, langPicker, langs, askOCR, showText, cleanName, FONT, newDoc, useDoc, takeFiles, copyInto, drawHome, drawDoc, docMenu, showTerms, mail, go, render, chosen, showBig, folders,
+window.App = { fitAgain, $, $$, el, sheet, toast, chips, size, count, clamp, uid, prefs, savePrefs, Store, queue, work, failed, info, ask, savePage, saveDoc, face, flat, plain, parasOf, ready, readAll, langPicker, langs, askOCR, showText, cleanName, FONT, newDoc, useDoc, takeFiles, copyInto, drawHome, drawDoc, docMenu, showTerms, mail, go, render, chosen, showBig, folders,
   get doc() { return doc; }, get docs() { return docs; }, set docs(v) { docs = v; }, get pages() { return pages; }, get cur() { return cur; }, get picking() { return picking && picked.size > 0; }, openTab, LANGS, getReader, idle: () => chain,
   ranges(text, n) { const out = []; for (const t of text.split(/[,;]+/).map(x => x.trim()).filter(Boolean)) { const m = t.match(/^(\d+)(?:\s*[-–]\s*(\d+))?$/); if (!m) return null; const a = +m[1], b = +(m[2] || m[1]); if (a < 1 || b < a || b > n) return null; out.push([...Array(b - a + 1)].map((_, i) => a + i)); } return out.length ? out : null; } };
 

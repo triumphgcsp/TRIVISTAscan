@@ -34,6 +34,9 @@ The full disclaimer and terms of use are in the app, under Settings and at the f
 ## Limits
 
 - The number of pages is limited only by the free space on the device.
+- Auto crop follows the edge of the paper, not tables or writing. White paper on white paper has a faint edge; where none can be seen, the page is kept up to the end of the photo and marked "check crop". A strip of a sheet below can then remain.
+- A corner that is folded or curled up shows what lies under it. The app does not redraw it.
+- Pages are turned upright by their writing (Latin letters, numbers, Tamil, Hindi, Telugu, Kannada, Malayalam, Bengali). Handwriting, drawings and nearly empty pages may need the Rotate button.
 - Writing hidden under a finger is not in the photo, so it cannot be brought back.
 - Clearing the site's data in the browser deletes the files. Save important ones as PDF or make a backup.
 - Replacing text covers the old line and prints a new one on top; it does not rewrite the PDF's own text. A page with a cover is saved as a picture, so that what is hidden is really gone.
@@ -48,6 +51,7 @@ Plain HTML, CSS and JavaScript with no build step. Serve the folder with any web
 | File | What it does |
 | --- | --- |
 | `js/imaging.js` | Page finding, straightening, finger removal, clean-up |
+| `js/upright.js` | Reads which way up the writing is (small network trained on computer-made pages) |
 | `js/files.js` | PDF, ZIP and Word writers |
 | `js/store.js` | Storage on the phone |
 | `js/items.js`, `js/edit.js` | Things placed on a page, the page editor, signatures and stamps |

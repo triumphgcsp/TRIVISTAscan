@@ -1,7 +1,7 @@
 /* Saving, PDF tools, watermark, page numbers, settings and backup. */
 'use strict';
 const Tools = (() => {
-  const A = () => window.App, shut = () => A().$('#sheet').close(), VERSION = '3.6';
+  const A = () => window.App, shut = () => A().$('#sheet').close(), VERSION = '3.7';
   const btn = (t, f, o) => A().el('button', { textContent: t, onclick: f, ...o }), h3 = t => A().el('h3', { textContent: t }), p = (t, c = '') => A().el('p', { textContent: t, className: c }), acts = (...k) => A().el('div', { className: 'acts' }, ...k), h2 = t => A().el('h2', { textContent: t });
   const field = (ph, o) => A().el('input', { className: 'field', placeholder: ph, 'aria-label': ph, ...o }), check = (t, on, f) => A().el('label', { className: 'check' }, A().el('input', { type: 'checkbox', checked: on, onchange() { f(this.checked); } }), t);
   const slide = (t, min, max, v, f) => A().el('label', { className: 'slide' }, t, A().el('input', { type: 'range', min, max, value: v, oninput() { f(+this.value); } }));
@@ -164,7 +164,7 @@ const Tools = (() => {
   const start = k => START[k]();
   function more() {
     const { doc } = A(), ps = docPages(), b = (t, f) => btn(t, f, { disabled: !ps.length });
-    A().sheet(h2('More for this file'), A().el('div', { className: 'acts menu' }, b('Read text', () => A().askOCR(ps, () => A().showText(ps))), btn('Add another file', merge), b('Split into files', split), b('Make the file smaller', compress), b(doc.marks?.water ? 'Watermark (on)' : 'Watermark', watermark), b(doc.marks?.num ? 'Page numbers (on)' : 'Page numbers', numbers), b('Protect with a password', () => save(null, { kind: 'pdf', open: 'password' })), b('Save as photos', () => save(null, { kind: 'jpg' })), b('Save as Word or text', () => save(null, { kind: 'docx' })), btn('Name, folder, copy or delete', () => A().docMenu(doc))));
+    A().sheet(h2('More for this file'), A().el('div', { className: 'acts menu' }, b('Fix crop and direction', () => { shut(); A().fitAgain(ps); }), b('Read text', () => A().askOCR(ps, () => A().showText(ps))), btn('Add another file', merge), b('Split into files', split), b('Make the file smaller', compress), b(doc.marks?.water ? 'Watermark (on)' : 'Watermark', watermark), b(doc.marks?.num ? 'Page numbers (on)' : 'Page numbers', numbers), b('Protect with a password', () => save(null, { kind: 'pdf', open: 'password' })), b('Save as photos', () => save(null, { kind: 'jpg' })), b('Save as Word or text', () => save(null, { kind: 'docx' })), btn('Name, folder, copy or delete', () => A().docMenu(doc))));
   }
 
   /* ---------- backup ---------- */

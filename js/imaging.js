@@ -1,6 +1,7 @@
 /* Imaging worker: finds page edges, straightens pages, splits books, cleans up pages.
    Everything runs on the phone; no image leaves it. */
 'use strict';
+importScripts('upright.js');
 
 const MAX_ORIGINAL = 3600; // longest side kept for the original photo
 const MAX_PAGE = 2600;     // longest side of a finished page
@@ -44,21 +45,39 @@ function blur(a, w, h, r) {
   }
   return o;
 }
-
-/* Returns {quad: four corners from 0 to 1 (top-left, clockwise), score} or null. */
-function detect(img) {
-  const w = img.width, h = img.height, d = img.data, N = w * h;
-  // a picture that is pure white all round is already a flat scan or a screenshot
-  let frame = 0, pure = 0;
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x += y < 3 || y >= h - 3 || x === 2 ? 1 : x < 3 ? 1 : w - 3 - x > 0 ? w - 3 - x : 1) {
-    const i = (y * w + x) * 4; frame++; if (d[i] > 238 && d[i + 1] > 238 && d[i + 2] > 238) pure++;
-  }
-  if (pure > frame * 0.85) return null;
-  const gx = new Float32Array(N), gy = new Float32Array(N), mag = new Float32Array(N);
+/* lightest (or darkest) value within r of every point, in the same time for any r */
+function spread(a, w, h, r, dark) {
+  const o = new Float32Array(a), n = 2 * r + 1, sign = dark ? -1 : 1, M = Math.max(w, h) + 2 * r, v = new Float32Array(M), f = new Float32Array(M), g = new Float32Array(M);
+  const go = (len, at, step) => {
+    const m = len + 2 * r; for (let i = 0; i < m; i++) v[i] = sign * o[at + clamp(i - r, 0, len - 1) * step];
+    for (let i = 0; i < m; i++) f[i] = i % n && f[i - 1] > v[i] ? f[i - 1] : v[i];
+    for (let i = m - 1; i >= 0; i--) g[i] = i < m - 1 && (i + 1) % n && g[i + 1] > v[i] ? g[i + 1] : v[i];
+    for (let i = 0; i < len; i++) { const x = g[i], y = f[i + 2 * r]; o[at + i * step] = sign * (x > y ? x : y); }
+  };
+  for (let y = 0; y < h; y++) go(w, y * w, 1); for (let x = 0; x < w; x++) go(h, x, w);
+  return o;
+}
+/* the picture at working size, as it is and with the writing and printed lines lifted off the paper */
+function surfaces(img) {
+  const W = img.width, H = img.height, N = W * H, side = Math.max(W, H), r = Math.max(1, Math.round(side / 160)), raw = [], bare = [], sheet = new ImageData(W, H);
+  const k = Math.min(1, 320 / side), w = Math.round(W * k), h = Math.round(H * k);
+  const small = a => {
+    if (k === 1) return a; const o = new Float32Array(w * h), n = new Float32Array(w * h);
+    for (let y = 0; y < H; y++) { const Y = Math.min(h - 1, y * h / H | 0) * w; for (let x = 0; x < W; x++) { const j = Y + Math.min(w - 1, x * w / W | 0); o[j] += a[y * W + x]; n[j]++; } }
+    for (let i = 0; i < o.length; i++) o[i] /= n[i]; return o;
+  };
   for (let c = 0; c < 3; c++) {
-    let p = new Float32Array(N);
-    for (let i = 0; i < N; i++) p[i] = d[i * 4 + c];
-    p = blur(blur(p, w, h, 2), w, h, 1);
+    let p = new Float32Array(N); for (let i = 0; i < N; i++) p[i] = img.data[i * 4 + c];
+    raw.push(small(p)); p = spread(spread(blur(p, W, H, 1), W, H, r, false), W, H, r, true); bare.push(small(p)); for (let i = 0; i < N; i++) sheet.data[i * 4 + c] = p[i];
+  }
+  return { w, h, raw, bare, sheet };
+}
+/* thin edges: strength, direction, and the points that are kept */
+function edges(ch, w, h, least, share) {
+  const N = w * h, gx = new Float32Array(N), gy = new Float32Array(N), mag = new Float32Array(N), edge = new Uint8Array(N), hist = new Uint32Array(1024), pts = [];
+  for (let p of ch) {
+    const far = blur(p, w, h, 14); p = blur(blur(p, w, h, 2), w, h, 1);
+    for (let i = 0; i < N; i++) p[i] -= far[i]; // uneven light would tilt the direction of faint edges
     for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
       const i = y * w + x;
       const ax = p[i - w + 1] + 2 * p[i + 1] + p[i + w + 1] - p[i - w - 1] - 2 * p[i - 1] - p[i + w - 1];
@@ -67,62 +86,48 @@ function detect(img) {
       if (m > mag[i]) { mag[i] = m; gx[i] = ax / 4 / m; gy[i] = ay / 4 / m; }
     }
   }
-  // thin edges and keep the strongest
-  const edge = new Uint8Array(N), hist = new Uint32Array(256);
   for (let y = 2; y < h - 2; y++) for (let x = 2; x < w - 2; x++) {
-    const i = y * w + x, m = mag[i];
-    if (m < 2) continue;
+    const i = y * w + x, m = mag[i]; if (m < least) continue;
     const o = Math.round(gy[i]) * w + Math.round(gx[i]);
-    if (m >= mag[i + o] && m > mag[i - o]) { edge[i] = 1; hist[Math.min(255, m | 0)]++; }
+    if (m >= mag[i + o] && m > mag[i - o]) { edge[i] = 1; hist[Math.min(1023, m * 4 | 0)]++; }
   }
-  let keep = N * 0.045, thr = 255;
-  while (thr > 2 && keep > 0) keep -= hist[thr--];
-  thr = Math.max(2.5, thr);
-  const pts = [];
+  let keep = N * share, t = 1023; while (t > 0 && keep > 0) keep -= hist[t--];
+  const thr = Math.max(least, t / 4);
   for (let i = 0; i < N; i++) { if (edge[i] && mag[i] >= thr) pts.push(i); else edge[i] = 0; }
-  if (pts.length < 40) return null;
-
-  // Hough lines, each edge point voting only near its own direction
+  return { gx, gy, mag, edge, pts };
+}
+/* straight lines through the edge points */
+function straights({ gx, gy, mag, pts }, w, h, most, full) {
   const TB = 90, RS = 1.5, diag = Math.hypot(w, h), RB = Math.ceil(2 * diag / RS) + 2;
-  const acc = new Float32Array(TB * RB), cs = [], sn = [];
+  const acc = new Float32Array(TB * RB), cs = [], sn = [], lines = [];
   for (let t = 0; t < TB; t++) { cs.push(Math.cos(t * Math.PI / TB)); sn.push(Math.sin(t * Math.PI / TB)); }
-  for (const i of pts) {
-    const x = i % w, y = (i / w) | 0;
-    let t0 = Math.round(Math.atan2(gy[i], gx[i]) / Math.PI * TB);
-    const v = 0.35 + Math.min(mag[i], 30) / 30;
-    for (let k = -2; k <= 2; k++) {
-      const t = ((t0 + k) % TB + TB) % TB;
-      acc[t * RB + Math.round((x * cs[t] + y * sn[t] + diag) / RS)] += v;
-    }
+  for (const i of pts) { // each point votes only near its own direction
+    const x = i % w, y = (i / w) | 0, t0 = Math.round(Math.atan2(gy[i], gx[i]) / Math.PI * TB), v = 0.35 + Math.min(mag[i], full) / full;
+    for (let k = -2; k <= 2; k++) { const t = ((t0 + k) % TB + TB) % TB; acc[t * RB + Math.round((x * cs[t] + y * sn[t] + diag) / RS)] += v; }
   }
-  const lines = [], minVotes = 0.1 * Math.min(w, h);
-  for (let n = 0; n < 22; n++) {
+  const minVotes = 0.1 * Math.min(w, h);
+  for (let n = 0; n < most; n++) {
     let best = 0, bi = -1;
     for (let i = 0; i < acc.length; i++) if (acc[i] > best) { best = acc[i]; bi = i; }
     if (bi < 0 || best < minVotes) break;
     const t = (bi / RB) | 0, r = bi % RB;
     for (let dt = -4; dt <= 4; dt++) {
-      let tt = t + dt, flip = false;
-      if (tt < 0) { tt += TB; flip = true; } else if (tt >= TB) { tt -= TB; flip = true; }
-      // centre of suppression follows the line near the middle of the picture
-      const rc = r * RS - diag, along = -(w / 2) * sn[t] + (h / 2) * cs[t];
-      const px = rc * cs[t] - along * sn[t], py = rc * sn[t] + along * cs[t];
-      const rr = Math.round((px * cs[tt] + py * sn[tt] + diag) / RS);
-      for (let k = -4; k <= 4; k++) if (rr + k >= 0 && rr + k < RB) acc[tt * RB + rr + k] = 0;
+      let tt = t + dt; if (tt < 0) tt += TB; else if (tt >= TB) tt -= TB;
+      const rc = r * RS - diag, along = -(w / 2) * sn[t] + (h / 2) * cs[t]; // suppression follows the line near the middle of the picture
+      const px = rc * cs[t] - along * sn[t], py = rc * sn[t] + along * cs[t], rr = Math.round((px * cs[tt] + py * sn[tt] + diag) / RS);
+      for (let k = -2; k <= 2; k++) if (rr + k >= 0 && rr + k < RB) acc[tt * RB + rr + k] = 0;
     }
-    // refine with the edge points that lie on it
     let c = cs[t], s = sn[t], rho = r * RS - diag;
-    for (let pass = 0; pass < 2; pass++) {
+    for (let pass = 0; pass < 2; pass++) { // refine with the edge points that lie on it
       let sw = 0, sx = 0, sy = 0, xx = 0, xy = 0, yy = 0; const tol = pass ? 2 : 3.5;
       for (const i of pts) {
         const x = i % w, y = (i / w) | 0;
         if (Math.abs(x * c + y * s - rho) > tol || Math.abs(gx[i] * c + gy[i] * s) < 0.94) continue;
-        const v = Math.min(mag[i], 30);
+        const v = Math.min(mag[i], full);
         sw += v; sx += v * x; sy += v * y; xx += v * x * x; xy += v * x * y; yy += v * y * y;
       }
       if (sw <= 0) break;
-      const mx = sx / sw, my = sy / sw;
-      const a = 0.5 * Math.atan2(2 * (xy / sw - mx * my), (xx / sw - mx * mx) - (yy / sw - my * my)) + Math.PI / 2;
+      const mx = sx / sw, my = sy / sw, a = 0.5 * Math.atan2(2 * (xy / sw - mx * my), (xx / sw - mx * mx) - (yy / sw - my * my)) + Math.PI / 2;
       let nc = Math.cos(a), ns = Math.sin(a);
       if (nc * c + ns * s < 0) { nc = -nc; ns = -ns; }
       if (nc * c + ns * s < 0.98) break;
@@ -130,83 +135,86 @@ function detect(img) {
     }
     lines.push({ c, s, r: rho, border: false });
   }
-  lines.push({ c: 1, s: 0, r: 0, border: true }, { c: 1, s: 0, r: w - 1, border: true },
-             { c: 0, s: 1, r: 0, border: true }, { c: 0, s: 1, r: h - 1, border: true });
+  return lines;
+}
 
-  // For each line: running totals of signed edge support, so that any stretch is scored at once
+/* Returns {quad: four corners (top-left, clockwise; 0 to 1 is the photo, a corner may lie a little outside), sure, sheet: the picture without its writing} or null.
+   A sheet's edge parts two surfaces. A table's frame or a row of writing has the same paper on both sides,
+   so it never counts as the end of the page. Where no edge can be seen, the page runs to the end of the photo. */
+function detect(img, trace) {
+  // a picture that is pure white all round is already a flat scan or a screenshot
+  let frame = 0, pure = 0; const D = img.data, W0 = img.width, H0 = img.height;
+  for (let y = 0; y < H0; y++) for (let x = 0; x < W0; x += y < 3 || y >= H0 - 3 || x < 2 || x >= W0 - 3 ? 1 : W0 - 3 - x) {
+    const i = (y * W0 + x) * 4; frame++; if (D[i] > 238 && D[i + 1] > 238 && D[i + 2] > 238) pure++;
+  }
+  if (pure > frame * 0.85) return null;
+  const { w, h, raw, bare, sheet } = surfaces(img), N = w * h, diag = Math.hypot(w, h), S = Math.min(w, h);
+  const eR = edges(raw, w, h, 2.5, 0.045), eB = edges(bare, w, h, 0.9, 0.07), soft = bare.map(p => blur(p, w, h, 1));
+  const print = new Uint8Array(N); for (let i = 0; i < N; i++) print[i] = bare[1][i] - raw[1][i] > 0.15 * bare[1][i] + 5 ? 1 : 0;
+  const lines = straights(eB, w, h, 26, 12);
+  for (const l of straights(eR, w, h, 14, 30)) if (!lines.some(m => Math.abs(m.c * l.c + m.s * l.s) > 0.9995 && Math.abs(Math.abs(m.r) - Math.abs(l.r)) < 2)) lines.push(l);
+  lines.push({ c: 1, s: 0, r: 0, border: true }, { c: 1, s: 0, r: w - 1, border: true }, { c: 0, s: 1, r: 0, border: true }, { c: 0, s: 1, r: h - 1, border: true });
+
+  // For each line: running totals along it, so that any stretch is scored at once
   const L = Math.ceil(diag) + 2;
   for (const l of lines) {
-    if (l.border) continue;
-    l.sum = new Float32Array(2 * L + 1);
+    l.v = new Float32Array(2 * L + 1); l.n = new Float32Array(2 * L + 1); l.up = new Float32Array(2 * L + 1); l.down = new Float32Array(2 * L + 1);
     for (let t = -L; t < L; t++) {
-      const x = l.r * l.c - t * l.s, y = l.r * l.s + t * l.c;
-      let v = 0;
-      if (x >= 2 && y >= 2 && x < w - 2 && y < h - 2) {
-        for (let k = -2; k <= 2; k++) {
-          const i = Math.round(y + k * l.s) * w + Math.round(x + k * l.c);
-          if (i >= 0 && i < N && edge[i]) {
-            const dot = gx[i] * l.c + gy[i] * l.s;
-            if (Math.abs(dot) > 0.9) { v = Math.sign(dot) * (0.6 + 0.4 * Math.min(1, mag[i] / 14)); break; }
+      const x = l.r * l.c - t * l.s, y = l.r * l.s + t * l.c, q = t + L; let v = 0, n = 0, up = 0, down = 0;
+      if (x >= 0 && y >= 0 && x < w && y < h) {
+        n = 1;
+        if (l.border) { // is the strip along the end of the photo still the same paper as further in?
+          const inw = (l.c ? l.r > w / 2 : l.r > h / 2) ? -1 : 1, at = o => clamp(Math.round(y + inw * o * l.s), 0, h - 1) * w + clamp(Math.round(x + inw * o * l.c), 0, w - 1);
+          const a = at(3), b = at(Math.round(S * 0.13)), e = at(Math.round(S * 0.3)); let d = 0, f = 0; for (let c = 0; c < 3; c++) { d = Math.max(d, Math.abs(soft[c][a] - soft[c][b])); f = Math.max(f, Math.abs(soft[c][a] - soft[c][e])); }
+          v = Math.min(clamp((40 - d) / 24, 0, 1), clamp((75 - f) / 30, 0, 1));
+        } else {
+          let e = 0, ink = 0, st = 0;
+          for (let k = -2; k <= 2; k++) {
+            const X = Math.round(x + k * l.c), Y = Math.round(y + k * l.s); if (X < 0 || Y < 0 || X >= w || Y >= h) continue; const i = Y * w + X;
+            if (!e && eB.edge[i]) { const d = eB.gx[i] * l.c + eB.gy[i] * l.s; if (Math.abs(d) > 0.9) e = Math.sign(d) * (0.55 + 0.45 * Math.min(1, eB.mag[i] / 6)); }
+            if (!ink && eR.edge[i] && Math.abs(eR.gx[i] * l.c + eR.gy[i] * l.s) > 0.9) ink = 1;
           }
+          for (let k = 4; k < 10; k++) { const X = k * l.c, Y = k * l.s, a = Math.round(y + Y) * w + Math.round(x + X), b = Math.round(y - Y) * w + Math.round(x - X); if (x + X >= 0 && x + X < w - 1 && print[a]) up = 1; if (x - X >= 0 && x - X < w - 1 && print[b]) down = 1; }
+          let far = 0; const a = [0, 0, 0], b = [0, 0, 0];
+          for (const o of [3, 5, 7]) {
+            const X = Math.round(x + o * l.c), Y = Math.round(y + o * l.s), U = Math.round(x - o * l.c), V = Math.round(y - o * l.s);
+            if (X < 0 || Y < 0 || U < 0 || V < 0 || X >= w || U >= w || Y >= h || V >= h) break; far++;
+            for (let c = 0; c < 3; c++) { a[c] += soft[c][Y * w + X]; b[c] += soft[c][V * w + U]; }
+          }
+          if (far) { let d = 0; for (let c = 0; c < 3; c++) { const k = (a[c] - b[c]) / far; if (Math.abs(k) > Math.abs(d)) d = k; } st = Math.sign(d) * clamp((Math.abs(d) - 1.6) / 5, 0, 1); } else st = e;
+          v = 0.5 * e + 0.4 * st; v += 0.1 * ink * Math.sign(v);
         }
       }
-      l.sum[t + L + 1] = l.sum[t + L] + v;
+      l.v[q + 1] = l.v[q] + v; l.n[q + 1] = l.n[q] + n; l.up[q + 1] = l.up[q] + up; l.down[q + 1] = l.down[q] + down;
     }
   }
-  const support = (l, p, q, cx, cy) => {
-    if (l.border) return 0.42;
-    let a = -p[0] * l.s + p[1] * l.c, b = -q[0] * l.s + q[1] * l.c;
-    if (a > b) [a, b] = [b, a];
-    const n = b - a; if (n < 8) return 0;
-    const inward = (cx * l.c + cy * l.s - l.r) > 0 ? 1 : -1;
-    return inward * (l.sum[clamp(Math.round(b) + L, 0, 2 * L)] - l.sum[clamp(Math.round(a) + L, 0, 2 * L)]) / n;
+  const span = (l, p, q) => { let a = Math.round(-p[0] * l.s + p[1] * l.c), b = Math.round(-q[0] * l.s + q[1] * l.c); if (a > b) [a, b] = [b, a]; return [clamp(a + L, 0, 2 * L), clamp(b + L, 0, 2 * L)]; };
+  /* -1 to 1: how well the stretch from p to q parts a lighter sheet inside from what is outside */
+  const side = (l, p, q, cx, cy) => {
+    const [a, b] = span(l, p, q), n = l.n[b] - l.n[a]; if (b - a < 8 || n < 8) return 0;
+    const v = (l.v[b] - l.v[a]) / n; if (l.border) return v;
+    return (cx * l.c + cy * l.s - l.r > 0 ? 1 : -1) * v;
   };
   /* does the line carry on past the corner? Then it is the corner that is wrong */
   const beyond = (l, p, from) => {
     if (l.border) return 0;
-    const a = -p[0] * l.s + p[1] * l.c, dir = a > -from[0] * l.s + from[1] * l.c ? 1 : -1, n = 0.11 * Math.min(w, h);
+    const a = -p[0] * l.s + p[1] * l.c, dir = a > -from[0] * l.s + from[1] * l.c ? 1 : -1, n = 0.11 * S;
     const i = clamp(Math.round(a + dir * 4) + L, 0, 2 * L), j = clamp(Math.round(a + dir * (n + 4)) + L, 0, 2 * L);
-    return Math.abs(l.sum[j] - l.sum[i]) / n;
+    return Math.abs(l.v[j] - l.v[i]) / n;
   };
-  /* a paper edge separates two surfaces; a printed line or a row of letters does not */
-  const contrast = (l, p, q, cx, cy) => {
-    if (l.border) return 1;
-    const inward = (cx * l.c + cy * l.s - l.r) > 0 ? 1 : -1, a = [0, 0, 0], b = [0, 0, 0]; let n = 0;
-    for (let k = 1; k < 16; k++) {
-      const x = p[0] + (q[0] - p[0]) * k / 16, y = p[1] + (q[1] - p[1]) * k / 16;
-      for (let o = 4; o <= 18; o += 2) {
-        const x1 = Math.round(x + inward * o * l.c), y1 = Math.round(y + inward * o * l.s), x2 = Math.round(x - inward * o * l.c), y2 = Math.round(y - inward * o * l.s);
-        if (x1 < 0 || y1 < 0 || x2 < 0 || y2 < 0 || x1 >= w || x2 >= w || y1 >= h || y2 >= h) continue;
-        const i = (y1 * w + x1) * 4, j = (y2 * w + x2) * 4; n++;
-        for (let c = 0; c < 3; c++) { a[c] += d[i + c]; b[c] += d[j + c]; }
-      }
-    }
-    if (n < 12) return 0.8; // too close to the frame to tell
-    return Math.min(1, Math.max(...[0, 1, 2].map(c => Math.abs(a[c] - b[c]))) / n / 16);
-  };
-  const meet = (a, b) => {
-    const D = a.c * b.s - b.c * a.s;
-    return [(a.r * b.s - b.r * a.s) / D, (a.c * b.r - b.c * a.r) / D];
-  };
+  const meet = (a, b) => { const D = a.c * b.s - b.c * a.s; return [(a.r * b.s - b.r * a.s) / D, (a.c * b.r - b.c * a.r) / D]; };
   const pairs = [];
   for (let i = 0; i < lines.length; i++) for (let j = i + 1; j < lines.length; j++) {
-    const a = lines[i], b = lines[j];
-    if (Math.abs(a.c * b.c + a.s * b.s) < 0.8) continue;
-    const da = w / 2 * a.c + h / 2 * a.s - a.r, sg = a.c * b.c + a.s * b.s > 0 ? 1 : -1;
-    const db = (w / 2 * b.c + h / 2 * b.s - b.r) * sg;
-    if (Math.abs(da - db) < 0.2 * Math.min(w, h)) continue;
+    const a = lines[i], b = lines[j]; if (Math.abs(a.c * b.c + a.s * b.s) < 0.8) continue;
+    const da = w / 2 * a.c + h / 2 * a.s - a.r, sg = a.c * b.c + a.s * b.s > 0 ? 1 : -1, db = (w / 2 * b.c + h / 2 * b.s - b.r) * sg;
+    if (Math.abs(da - db) < 0.25 * S) continue;
     pairs.push([a, b]);
   }
-  let best = null, bestScore = 0;
-  const mx = w * 0.07, my = h * 0.07;
+  const good = [], mx = w * 0.06, my = h * 0.06;
   for (let i = 0; i < pairs.length; i++) for (let j = i + 1; j < pairs.length; j++) {
     const [a, b] = pairs[i], [c, e] = pairs[j];
-    const borders = a.border + b.border + c.border + e.border;
-    if (borders > 2) continue;
-    if (Math.abs(a.c * c.c + a.s * c.s) > 0.6 || Math.abs(b.c * e.c + b.s * e.s) > 0.6 ||
-        Math.abs(a.c * e.c + a.s * e.s) > 0.6 || Math.abs(b.c * c.c + b.s * c.s) > 0.6) continue;
-    const q = [meet(a, c), meet(a, e), meet(b, e), meet(b, c)];
-    let ok = true, area = 0, sign = 0;
+    if (Math.abs(a.c * c.c + a.s * c.s) > 0.5 || Math.abs(b.c * e.c + b.s * e.s) > 0.5 || Math.abs(a.c * e.c + a.s * e.s) > 0.5 || Math.abs(b.c * c.c + b.s * c.s) > 0.5) continue;
+    const q = [meet(a, c), meet(a, e), meet(b, e), meet(b, c)]; let ok = true, area = 0, sign = 0;
     for (let k = 0; k < 4 && ok; k++) {
       const p = q[k], n = q[(k + 1) % 4], m = q[(k + 2) % 4];
       if (!(p[0] > -mx && p[1] > -my && p[0] < w + mx && p[1] < h + my)) ok = false;
@@ -214,26 +222,44 @@ function detect(img) {
       const z = Math.sign((n[0] - p[0]) * (m[1] - n[1]) - (n[1] - p[1]) * (m[0] - n[0]));
       if (sign && z !== sign) ok = false; sign = z;
     }
-    area = Math.abs(area) / 2 / N;
-    if (!ok || area < 0.1) continue;
-    const cx = (q[0][0] + q[1][0] + q[2][0] + q[3][0]) / 4, cy = (q[0][1] + q[1][1] + q[2][1] + q[3][1]) / 4;
-    const s = [support(a, q[0], q[1], cx, cy), support(e, q[1], q[2], cx, cy), support(b, q[2], q[3], cx, cy), support(c, q[3], q[0], cx, cy)];
-    const bright = (s[0] + s[1] + s[2] + s[3]) >= 0;
-    const u = s.map(v => Math.max(0, bright ? v : -v));
-    const mean = (u[0] + u[1] + u[2] + u[3]) / 4, min = Math.min(...u);
-    if (mean < 0.45 || min < 0.22) continue;
-    let score = 0.55 * mean + 0.2 * min + 0.45 * Math.sqrt(area) + (bright ? 0.06 : 0) - 0.03 * borders;
-    if (score <= bestScore) continue;
-    const k = [contrast(a, q[0], q[1], cx, cy), contrast(e, q[1], q[2], cx, cy), contrast(b, q[2], q[3], cx, cy), contrast(c, q[3], q[0], cx, cy)];
-    if (Math.min(...k) < 0.25) continue;
-    score -= 0.16 * (4 - k[0] - k[1] - k[2] - k[3]);
-    score -= 0.13 * (beyond(a, q[0], q[1]) + beyond(a, q[1], q[0]) + beyond(e, q[1], q[2]) + beyond(e, q[2], q[1]) +
-                     beyond(b, q[2], q[3]) + beyond(b, q[3], q[2]) + beyond(c, q[3], q[0]) + beyond(c, q[0], q[3]));
-    if (score > bestScore) { bestScore = score; best = { q, mean }; }
+    area = Math.min(1, Math.abs(area) / 2 / N); if (!ok || area < 0.1) continue;
+    const cx = (q[0][0] + q[1][0] + q[2][0] + q[3][0]) / 4, cy = (q[0][1] + q[1][1] + q[2][1] + q[3][1]) / 4, of = [a, e, b, c];
+    const s = of.map((l, k) => side(l, q[k], q[(k + 1) % 4], cx, cy)); let sum = 0; of.forEach((l, k) => { if (!l.border) sum += s[k]; });
+    const dark = sum < 0; let score = 0, low = 1;
+    of.forEach((l, k) => { if (l.border) score += 0.42 * s[k]; else { const v = Math.max(0, dark ? -s[k] : s[k]); low = Math.min(low, v); score += v; } });
+    score = score / 4 + 0.42 * Math.sqrt(area) - (dark ? 0.14 : 0) - (low < 0.45 ? 0.45 - low : 0);
+    good.push({ q, of, s, score, low, cx, cy, dark, area });
   }
-  if (!best) return null;
-  const quad = order(best.q.map(([x, y]) => [clamp(x / (w - 1), 0, 1), clamp(y / (h - 1), 0, 1)]));
-  return { quad, score: best.mean };
+  if (!good.length) return null;
+  good.sort((a, b) => b.score - a.score); good.length = Math.min(good.length, 160);
+  const tone = (x, y) => { const i = clamp(Math.round(y), 0, h - 1) * w + clamp(Math.round(x), 0, w - 1); return [soft[0][i], soft[1][i], soft[2][i]]; };
+  for (const g of good) {
+    const { q, of } = g; let past = 0, strip = 0, cut = 0;
+    for (let k = 0; k < 4; k++) {
+      const l = of[k], p = q[k], r = q[(k + 1) % 4]; past += beyond(l, p, r) + beyond(l, r, p);
+      // another sheet's edge just inside this side: what lies between is a strip of the neighbour
+      const inw = g.cx * l.c + g.cy * l.s - l.r > 0 ? 1 : -1; let worst = 0;
+      if (!l.border && Math.abs(g.s[k]) < 0.8) { const [a, b] = span(l, p, r), o = inw > 0 ? l.down : l.up; cut += Math.max(0, (o[b] - o[a]) / Math.max(8, b - a) - 0.12); } // writing just outside a faint edge
+      for (const m of lines) {
+        if (m === l || m.border || Math.abs(m.c * l.c + m.s * l.s) < 0.99) continue;
+        const a = meet(m, of[(k + 3) % 4]), b = meet(m, of[(k + 1) % 4]), da = (a[0] * l.c + a[1] * l.s - l.r) * inw, db = (b[0] * l.c + b[1] * l.s - l.r) * inw;
+        if (Math.min(da, db) < -1 || (da + db) / 2 < 0.012 * S || (da + db) / 2 > 0.17 * S) continue;
+        const v = side(m, a, b, g.cx, g.cy); if (v < 0.4 || v <= worst) continue;
+        let same = 0; for (let n = 1; n < 10; n++) { // a printed band of colour is part of the page
+          const X = a[0] + (b[0] - a[0]) * n / 10, Y = a[1] + (b[1] - a[1]) * n / 10, o = Math.min(6, (da + db) / 4), A = tone(X + inw * 7 * l.c, Y + inw * 7 * l.s), B = tone(X - inw * o * l.c, Y - inw * o * l.s);
+          const sa = A[0] + A[1] + A[2] + 1, sb = B[0] + B[1] + B[2] + 1; if (Math.abs(A[0] / sa - B[0] / sb) < 0.02 && Math.abs(A[2] / sa - B[2] / sb) < 0.02 || sb < sa * 0.75) same++;
+        }
+        if (same >= 6) worst = v;
+      }
+      strip += worst;
+    }
+    g.score -= 0.07 * past + 0.17 * strip + 0.4 * cut; g.cut = cut; g.strip = strip; g.past = past;
+  }
+  good.sort((a, b) => b.score - a.score); const g = good[0];
+  if (trace) trace.push(...good.slice(0, 6).map(g => ({ q: g.q.map(p => [p[0] / w, p[1] / h].map(v => +v.toFixed(2))).join(' '), s: g.s.map((v, k) => (g.of[k].border ? 'B' : '') + v.toFixed(2)).join(), score: g.score.toFixed(3), past: g.past.toFixed(2), strip: g.strip.toFixed(2), cut: g.cut.toFixed(2) })));
+  const ends = g.of.filter(l => l.border).length; if (ends === 4) return null;
+  const quad = order(g.q.map(([x, y]) => [(x + 0.5) / w, (y + 0.5) / h]));
+  return { quad, sheet, sure: g.low > 0.5 && g.cut < 0.15 && ends < 3 && !g.of.some((l, k) => l.border && g.s[k] < 0.7), ends };
 }
 
 /* top-left first, then clockwise */
@@ -246,7 +272,7 @@ function order(q) {
 }
 
 function detectIn(bitmap) {
-  const k = 320 / Math.max(bitmap.width, bitmap.height);
+  const k = Math.min(1, 800 / Math.max(bitmap.width, bitmap.height));
   return detect(pixels(bitmap, bitmap.width * k, bitmap.height * k));
 }
 
@@ -279,6 +305,8 @@ function sheetSize(q, w, h) {
       if (r / simple > 0.6 && r / simple < 1.7) ratio = r;
     }
   }
+  const long = Math.max(ratio, 1 / ratio); // a measured shape this close to A4 is A4
+  if (Math.abs(long - 1.4142) < 0.045) ratio = ratio > 1 ? 1.4142 : 1 / 1.4142;
   if (ratio > simple) W = H * ratio; else H = W / ratio;
   const k = Math.min(1, MAX_PAGE / Math.max(W, H));
   return [Math.max(16, Math.round(W * k)), Math.max(16, Math.round(H * k))];
@@ -354,7 +382,9 @@ function follow(src, quad, reach) {
     if (top.length < W / 2 * 0.58) return null;
     const k = fit(top); return k && (near(k, 0.008).length >= W / 2 * 0.58) ? k : null;
   };
-  const t = side(0, 1), b = side(1, -1);
+  // the curve must touch the edge that was found, or it has caught hold of something else
+  const touch = k => k && [0, 0.25, 0.5, 0.75, 1].some(u => Math.abs(k[0] + k[1] * u + bow([k[2], k[3]], u)) < 0.025) ? k : null;
+  const t = touch(side(0, 1)), b = touch(side(1, -1));
   if (!t && !b) return null;
   const T = t || [0, 0, 0, 0], U = b || [0, 0, 0, 0], tall = 1 + U[0] + U[1] / 2 - T[0] - T[1] / 2;
   return {
@@ -629,9 +659,29 @@ function rotate(im, turns) {
   return out;
 }
 
+/* the turns that set a page upright: by its writing, or else as it was photographed */
+function setUpright(bm, pages) {
+  const src = pixels(bm, bm.width * Math.min(1, 1600 / Math.max(bm.width, bm.height)), bm.height * Math.min(1, 1600 / Math.max(bm.width, bm.height)));
+  for (const p of pages) {
+    const [W, H] = sheetSize(p.quad, src.width, src.height), k = 1200 / Math.max(W, H), w = Math.round(W * k), h = Math.round(H * k), im = warp(src, p.quad, w, h, p.bend).data, g = new Float32Array(w * h);
+    for (let i = 0; i < g.length; i++) g[i] = im[i * 4] * 0.3 + im[i * 4 + 1] * 0.59 + im[i * 4 + 2] * 0.11;
+    const t = uprightTurns(g, w, h); if (t !== null) p.turns = t; p.upright = t !== null;
+  }
+  return pages;
+}
+
+/* the sheet, or the two pages of a book, in a photo: corners, bow, turns, and whether the edges were clear */
+function fitPages(bm, book, whole) {
+  const f = whole ? null : detectIn(bm), w = bm.width, h = bm.height; let quad = f ? f.quad : FULL;
+  if (!f && !whole && !book) { const t = findTilt(bm); if (t) quad = tilted(t, w, h); }
+  const pages = (book ? splitBook(pixels(bm, w / 3, h / 3), quad) : [quad]).map(q => f ? straighten(f.sheet, q) : { quad: q, bend: null, turns: 0 });
+  if (!whole) setUpright(bm, pages);
+  return { pages, found: !!f && f.sure };
+}
+
 /* ---------- jobs ---------- */
 const jobs = {
-  detect({ image }) { return detect(image); },
+  detect({ image }) { const f = detect(image); return f && { quad: f.quad, ends: f.ends }; },
 
   /* a new photo: keep a sensible original, find the page or the two book pages */
   async ingest({ blob, book, whole }) {
@@ -640,23 +690,20 @@ const jobs = {
     const w = Math.round(bm.width * k), h = Math.round(bm.height * k);
     let original = blob;
     if (k < 1 || blob.type !== 'image/jpeg') original = await jpeg(pixels(bm, w, h), 0.9);
-    const found = whole ? null : detectIn(bm), small = pixels(bm, w / 3, h / 3);
-    let quad = found ? found.quad : FULL;
-    if (!found && !whole && !book) { const t = findTilt(bm); if (t) quad = tilted(t, w, h); }
-    const pages = (book ? splitBook(small, quad) : [quad]).map(q => found ? straighten(small, q) : { quad: q, bend: null, turns: 0 });
+    const { pages, found } = fitPages(bm, book, whole);
     bm.close();
-    return { original, pages, found: !!found };
+    return { original, pages, found };
   },
 
   async split({ blob, quad }) {
     const bm = await createImageBitmap(blob);
-    const im = pixels(bm, bm.width / 3, bm.height / 3); bm.close();
-    return splitBook(im, quad).map(q => straighten(im, q));
+    const k = Math.min(1, 800 / Math.max(bm.width, bm.height)), { sheet } = surfaces(pixels(bm, bm.width * k, bm.height * k));
+    const two = setUpright(bm, splitBook(pixels(bm, bm.width / 3, bm.height / 3), quad).map(q => straighten(sheet, q))); bm.close(); return two;
   },
 
   async find({ blob }) {
-    const bm = await createImageBitmap(blob), f = detectIn(bm), im = pixels(bm, bm.width / 3, bm.height / 3); bm.close();
-    return f && straighten(im, f.quad);
+    const bm = await createImageBitmap(blob), { pages, found } = fitPages(bm, false, false); bm.close();
+    return { ...pages[0], found };
   },
 
   async render({ blob, quad, bend, fingers, turns, filter, bright, contrast, strokes }) {
