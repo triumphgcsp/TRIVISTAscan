@@ -1,0 +1,32 @@
+# TRIVISTA Scan
+
+A free document scanner that runs in the phone's browser. No account, no page limit, no server: every photo is processed and kept on the phone.
+
+**Open it: https://triumphgcsp.github.io/TRIVISTAscan/**
+
+- Camera with automatic capture, or choose many photos at once
+- Finds the paper, trims everything outside it, straightens tilted and curved pages
+- Removes fingers at the page edge, shadows and dull paper colour
+- Book mode splits an open book into two pages; ID card mode; whiteboard mode
+- Adjust corners, change the look, rotate, erase marks, move, delete
+- Reads text in English, Tamil, Hindi, Telugu, Kannada, Malayalam, Marathi, Bengali, Gujarati and Punjabi
+- Saves searchable PDF (optional password), JPG, Word or plain text
+
+## Limits
+
+- The number of pages is limited only by the free space on the phone.
+- Writing hidden under a finger is not in the photo, so it cannot be brought back.
+- Clearing the site's data in the browser deletes the scans. Save important ones as PDF.
+
+## Working on it
+
+Plain HTML, CSS and JavaScript with no build step. Serve the folder with any web server, for example `python3 -m http.server`. Raise `VERSION` in `sw.js` with every release so that phones pick up the new files.
+
+| File | What it does |
+| --- | --- |
+| `js/imaging.js` | Page finding, straightening, finger removal, clean-up |
+| `js/files.js` | PDF, ZIP and Word writers |
+| `js/store.js` | Storage on the phone |
+| `js/app.js` | Screens, camera, text reading |
+
+Third-party parts are listed in `THIRD_PARTY.md`.

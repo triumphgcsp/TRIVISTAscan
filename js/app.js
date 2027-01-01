@@ -1,0 +1,534 @@
+'use strict';
+{
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); for (const k in props) if (/^(aria-|data-|role$)/.test(k)) e.setAttribute(k, props[k]); e.append(...kids.filter(k => k != null)); return e; };
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const prefs = (() => { try { return JSON.parse(localStorage.trivista || '{}'); } catch { return {}; } })();
+const savePrefs = () => { try { localStorage.trivista = JSON.stringify(prefs); } catch {} };
+const size = n => n > 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB';
+const count = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const LOOKS = [['auto', 'Clear colour'], ['bw', 'Black and white'], ['grey', 'Grey'], ['board', 'Strong colour'], ['photo', 'Original']];
+const LANGS = [['eng', 'English'], ['tam', 'தமிழ் Tamil'], ['hin', 'हिन्दी Hindi'], ['tel', 'తెలుగు Telugu'], ['kan', 'ಕನ್ನಡ Kannada'], ['mal', 'മലയാളം Malayalam'], ['mar', 'मराठी Marathi'], ['ben', 'বাংলা Bengali'], ['guj', 'ગુજરાતી Gujarati'], ['pan', 'ਪੰਜਾਬੀ Punjabi']];
+
+/* ---------- workers ---------- */
+function makeWorker() {
+  let w = null, n = 0; const wait = new Map();
+  const start = () => {
+    w = new Worker('js/imaging.js');
+    w.onmessage = ({ data }) => { const p = wait.get(data.id); wait.delete(data.id); if (p) data.error ? p[1](new Error(data.error)) : p[0](data.ok); };
+    w.onerror = () => { for (const p of wait.values()) p[1](new Error('The image tool stopped')); wait.clear(); w.terminate(); w = null; };
+  };
+  return (job, args) => new Promise((ok, no) => { if (!w) start(); wait.set(++n, [ok, no]); w.postMessage({ id: n, job, args }); });
+}
+const work = makeWorker(), watch = makeWorker(); // one for finished pages, one for the live camera
+
+/* one job at a time, so a hundred photos never sit in memory together */
+let chain = Promise.resolve(), waiting = 0;
+const queue = fn => { waiting++; const p = chain.then(fn); chain = p.catch(() => {}).then(() => { waiting--; }); return p; };
+window.addEventListener('beforeunload', e => { if (waiting || ocrBusy) e.preventDefault(); });
+
+/* ---------- small interface pieces ---------- */
+let toastTimer;
+function toast(text, action, fn, ms = 6000) {
+  const t = $('#toast'); clearTimeout(toastTimer); t.replaceChildren(text);
+  if (action) t.append(el('button', { textContent: action, onclick: () => { t.hidden = true; fn(); } }));
+  t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, ms);
+}
+function sheet(...kids) {
+  const d = $('#sheet'); d.onclose = null; d.replaceChildren(el('div', { className: 'stack' }, ...kids));
+  d.onclick = e => { if (e.target === d) d.close(); }; if (!d.open) d.showModal(); d.scrollTop = 0; return d;
+}
+const chips = (items, chosen, onpick, many) => {
+  const box = el('div', { className: 'chips' });
+  items.forEach(([v, label]) => box.append(el('button', { type: 'button', textContent: label, 'aria-pressed': chosen.includes(v), onclick(e) {
+    if (many) { const on = this.getAttribute('aria-pressed') !== 'true'; if (!on && $$('[aria-pressed=true]', box).length < 2) return; this.setAttribute('aria-pressed', on); onpick(items.filter((_, i) => box.children[i].getAttribute('aria-pressed') === 'true').map(i => i[0])); }
+    else { $$('button', box).forEach(b => b.setAttribute('aria-pressed', b === this)); onpick(v); }
+  } })));
+  return box;
+};
+const urls = new Map(); // one live address per thumbnail
+function thumbURL(p) {
+  const u = urls.get(p.id); if (u && u.b === p.thumb) return u.u;
+  if (u) URL.revokeObjectURL(u.u); const n = { b: p.thumb, u: URL.createObjectURL(p.thumb) }; urls.set(p.id, n); return n.u;
+}
+function failed(err) {
+  console.error(err);
+  toast(/quota|space|full/i.test(err.name + err.message) ? 'Your phone is out of space for this site. Save and delete an old scan, then try again.' : 'That did not work: ' + (err.message || err), null, null, 9000);
+}
+
+/* ---------- state ---------- */
+let docs = [], doc = null, pages = new Map(), cur = null, picked = new Set(), picking = false, moving = false;
+const saveDoc = d => { d.updated = Date.now(); return Store.put('docs', d); };
+const savePage = p => Store.put('pages', p);
+const newDoc = async () => {
+  const now = new Date(), d = { id: uid(), name: 'Scan ' + now.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) + ' ' + now.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }).replace(':', '.'), created: Date.now(), order: [] };
+  await saveDoc(d); docs.unshift(d); return d;
+};
+async function useDoc(id) {
+  if (doc && doc.id === id) return true;
+  const d = docs.find(d => d.id === id); if (!d) return false;
+  doc = d; pages = new Map((await Store.pagesOf(id)).map(p => [p.id, p])); cur = null; picked.clear(); picking = moving = false;
+  doc.order = doc.order.filter(i => pages.has(i));
+  for (const i of doc.order) if (!pages.get(i).w) queue(() => render(pages.get(i), d)).catch(failed); // finish anything a closed tab left behind
+  return true;
+}
+
+/* ---------- pages ---------- */
+async function render(p, d = doc) {
+  const blob = await Store.get('blobs', p.id + ':o'); if (!blob) return;
+  const { quad, bend, turns, filter, bright, contrast, strokes, fingers } = p;
+  const r = await work('render', { blob, quad, bend, turns, filter, bright, contrast, strokes, fingers });
+  await Store.put('blobs', r.page, p.id + ':p');
+  Object.assign(p, { w: r.w, h: r.h, thumb: r.thumb, hidden: r.hidden, text: null });
+  await savePage(p); if (d === doc) tile(p);
+  if (cur === p) showBig();
+}
+/* adds photos one by one: store the photo, find the page, straighten, clean */
+function addPhotos(blobs, { mode = 'page', whole = false, d = doc } = {}) {
+  let bad = 0, done = 0; const n = blobs.length;
+  const jobs = blobs.map(blob => queue(async () => {
+    let r;
+    try { r = await work('ingest', { blob, book: mode === 'book', whole }); }
+    catch (e) { bad++; console.error(e); return; }
+    for (const pg of r.pages) {
+      const p = { id: uid(), doc: d.id, quad: pg.quad, bend: pg.bend, turns: pg.turns, found: r.found, filter: whole ? 'photo' : mode === 'board' ? 'board' : mode === 'card' ? 'photo' : prefs.look || 'auto', fingers: !whole, bright: 0, contrast: 0, strokes: [], w: 0, h: 0, card: mode === 'card' };
+      await Store.put('blobs', r.original, p.id + ':o'); await savePage(p);
+      d.order.push(p.id); await saveDoc(d);
+      if (d === doc) { pages.set(p.id, p); tile(p); }
+      await render(p, d);
+    }
+    done++; if (n > 1) info(`Cleaning photo ${done + bad} of ${n}`); camCount();
+  }));
+  return Promise.all(jobs.map(j => j.catch(failed))).then(() => {
+    info(); if (bad) toast(`${count(bad, 'photo')} could not be opened. Use JPG, PNG or WebP photos.`, null, null, 9000);
+  });
+}
+const setPage = (p, change, draw = true) => { Object.assign(p, change); return draw ? queue(() => render(p)).catch(failed) : savePage(p); };
+/* removal can be undone until the message goes away */
+async function remove(ids) {
+  const d = doc, before = d.order.slice(), gone = ids.map(i => pages.get(i));
+  d.order = d.order.filter(i => !ids.includes(i)); await saveDoc(d); drawDoc();
+  let undone = false;
+  toast(`${count(ids.length, 'page')} deleted`, 'Undo', async () => { undone = true; d.order = before; await saveDoc(d); if (doc === d) drawDoc(); });
+  setTimeout(async () => { if (undone) return; for (const p of gone) { await Store.dropPage(p.id); if (doc === d) pages.delete(p.id); } }, 6500);
+}
+
+/* ---------- home ---------- */
+async function drawHome() {
+  docs.sort((a, b) => b.updated - a.updated);
+  const q = $('#find').value.trim().toLowerCase(), list = $('#docs'), rows = [];
+  const all = docs.length ? await Store.all('pages') : [], by = new Map(all.map(p => [p.id, p]));
+  for (const d of docs) {
+    let hit = '';
+    if (q && !d.name.toLowerCase().includes(q)) {
+      for (const [i, id] of d.order.entries()) { const t = by.get(id)?.text && plain(by.get(id)), at = t ? t.toLowerCase().indexOf(q) : -1; if (at >= 0) { hit = [i + 1, t.slice(Math.max(0, at - 24), at), t.slice(at, at + q.length), t.slice(at + q.length, at + q.length + 30)]; break; } }
+      if (!hit) continue;
+    }
+    const first = by.get(d.order.find(i => by.get(i)?.thumb));
+    rows.push(el('li', {},
+      el('button', { className: 'open', onclick: () => go('doc-' + d.id) },
+        first ? el('img', { src: thumbURL(first), alt: '', loading: 'lazy' }) : el('i', { className: 'ph' }),
+        el('div', {}, el('strong', { textContent: d.name }), hit ? el('span', {}, `Page ${hit[0]}: ${hit[1]}`, el('mark', { textContent: hit[2] }), hit[3]) : el('span', { textContent: `${count(d.order.length, 'page')}, ${new Date(d.updated).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}` }))),
+      el('button', { className: 'ic', 'aria-label': 'Delete ' + d.name, onclick: () => askDelete(d), innerHTML: '<svg><use href="#i-bin"/></svg>' })));
+  }
+  if (q && !rows.length) rows.push(el('li', { className: 'note', textContent: 'Nothing found. Text can only be searched after you use Read text on a scan.' }));
+  list.replaceChildren(...rows); $('#homebar').hidden = !docs.length; $('#empty').hidden = !!docs.length;
+  const e = navigator.storage?.estimate && await navigator.storage.estimate().catch(() => null);
+  $('#space').textContent = docs.length && e?.quota ? `Using ${size(e.usage)} on this phone. About ${size(e.quota - e.usage)} is free for more scans.` : '';
+}
+function askDelete(d) {
+  sheet(el('h2', { textContent: `Delete “${d.name}”?` }), el('p', { textContent: `${count(d.order.length, 'page')} will be removed from this phone for good.` }),
+    el('div', { className: 'acts' }, el('button', { className: 'do', textContent: 'Delete scan', onclick: async () => {
+      $('#sheet').close(); docs = docs.filter(x => x !== d); if (doc === d) doc = null;
+      await Store.del('docs', d.id); for (const p of await Store.pagesOf(d.id)) await Store.dropPage(p.id); drawHome();
+    } }), el('button', { textContent: 'Keep it', onclick: () => $('#sheet').close() })));
+}
+
+/* ---------- document ---------- */
+function info(text) {
+  if (!doc) return;
+  const n = doc.order.length; $('#pick').hidden = !n; $$('#docnav [data-do=ocr],#docnav [data-do=export]').forEach(b => { b.disabled = !n; });
+  const read = doc.order.filter(i => pages.get(i)?.text).length;
+  $('#docinfo').textContent = text || (moving ? 'Tap the page that should come after the moved pages.' : picking ? (picked.size ? `${count(picked.size, 'page')} selected` : 'Tap the pages you want to change.') :
+    n ? count(n, 'page') + (read ? `, text read on ${read === n ? (n === 1 ? 'it' : 'all') : read}` : '') + '. Tap a page to change it.' : 'No pages yet. Scan with the camera or choose photos.');
+}
+function makeTile(p) {
+  const li = el('li', { id: 'p-' + p.id });
+  li.append(el('button', { onclick: () => tapPage(p) }, el('span', { className: 'pic' }), el('small')));
+  return li;
+}
+function fillTile(p, i) {
+  const li = $('#p-' + p.id), pic = $('.pic', li), b = $('button', li);
+  if (p.thumb) { const u = thumbURL(p), im = $('img', pic); if (!im) pic.replaceChildren(el('img', { src: u, alt: '', loading: 'lazy' })); else if (im.src !== u) im.src = u; } else pic.textContent = 'Cleaning…';
+  $('small', li).textContent = `${i + 1}${p.found === false && p.fingers ? ' · check crop' : ''}`; b.setAttribute('aria-label', `Page ${i + 1}`);
+  if (picking) b.setAttribute('aria-pressed', picked.has(p.id)); else b.removeAttribute('aria-pressed');
+}
+function tile(p) { // update one page without redrawing hundreds
+  if (!doc || p.doc !== doc.id) return; const i = doc.order.indexOf(p.id); if (i < 0) return;
+  if (!$('#p-' + p.id)) { if (i === doc.order.length - 1) $('#pages').append(makeTile(p)); else return drawDoc(); }
+  fillTile(p, i); info();
+}
+function drawDoc() {
+  if (!doc) return;
+  $('#docname').value = doc.name; const box = $('#pages');
+  const want = doc.order.map(i => pages.get(i)).filter(Boolean);
+  box.replaceChildren(...want.map(p => $('#p-' + p.id) || makeTile(p))); want.forEach(fillTile);
+  $('#docnav').hidden = picking; $('#picknav').hidden = !picking; $('#pick').textContent = picking ? 'Done' : 'Select';
+  info();
+}
+async function tapPage(p) {
+  if (moving) {
+    const ids = doc.order.filter(i => picked.has(i)); if (picked.has(p.id)) return;
+    const rest = doc.order.filter(i => !picked.has(i)); rest.splice(rest.indexOf(p.id), 0, ...ids);
+    doc.order = rest; moving = false; await saveDoc(doc); return drawDoc();
+  }
+  if (picking) { picked.has(p.id) ? picked.delete(p.id) : picked.add(p.id); fillTile(p, doc.order.indexOf(p.id)); return info(); }
+  go('page-' + p.id);
+}
+const chosen = () => doc.order.filter(i => picked.has(i)).map(i => pages.get(i));
+function need(n, why) { if (picked.size >= n) return true; toast(why || 'Tap one or more pages first.'); return false; }
+const ready = async ps => { if (ps.every(p => p.w)) return; await chain; };
+async function splitPages(ps) {
+  for (const p of ps) await queue(async () => {
+    const blob = await Store.get('blobs', p.id + ':o'), two = await work('split', { blob, quad: p.quad });
+    const q = { ...p, id: uid(), ...two[1], strokes: [], w: 0, thumb: null, text: null };
+    Object.assign(p, two[0], { strokes: [] });
+    await Store.put('blobs', blob, q.id + ':o'); await savePage(q); pages.set(q.id, q);
+    doc.order.splice(doc.order.indexOf(p.id) + 1, 0, q.id); await saveDoc(doc); drawDoc();
+    await render(p); await render(q);
+  }).catch(failed);
+}
+async function joinPages(ps) {
+  await ready(ps);
+  const blobs = []; for (const p of ps) blobs.push(await Store.get('blobs', p.id + ':p'));
+  const sheetBlob = await work('join', { blobs }), at = doc.order.indexOf(ps[0].id);
+  await addPhotos([sheetBlob], { whole: true });
+  const made = doc.order.pop(); doc.order.splice(at, 0, made); await saveDoc(doc);
+  picked.clear(); picking = false; await remove(ps.map(p => p.id));
+  toast('Joined on one A4 page', null, null, 3000);
+}
+
+/* ---------- camera ---------- */
+let stream = null, mode = prefs.mode || 'page', auto = prefs.auto !== false, looping = false, still = 0, lastQuad = null, armed = true, shooting = false, taken = [];
+const HINT = { page: 'Point at the whole page', book: 'Fit both pages of the open book', card: 'Front first, then back', board: 'Fit the whole board' };
+async function openCam() {
+  taken = []; camCount(); setMode(mode); setAuto(auto); $('#hint').textContent = 'Starting camera…';
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('none');
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1920 } } });
+  } catch (e) {
+    if (location.hash !== '#camera') return;
+    history.back(); // the phone's own camera app still works
+    sheet(el('h2', { textContent: 'The camera did not open here' }),
+      el('p', { textContent: e.name === 'NotAllowedError' ? 'Camera permission is off for this site. You can allow it from the lock icon beside the address, or use your phone’s camera app now.' : 'You can use your phone’s camera app instead. The photo comes straight back here.' }),
+      el('div', { className: 'acts' }, el('button', { className: 'do', textContent: 'Use camera app', onclick: () => { $('#sheet').close(); $('#snap').click(); } }), el('button', { textContent: 'Choose photos', onclick: () => { $('#sheet').close(); $('#files').click(); } })));
+    return;
+  }
+  if (location.hash !== '#camera') return closeCam();
+  const v = $('#video'); v.srcObject = stream; await v.play().catch(() => {});
+  const caps = stream.getVideoTracks()[0].getCapabilities?.() || {}; $('#torch').hidden = !caps.torch;
+  $('#hint').textContent = HINT[mode]; still = 0; armed = true; lastQuad = null; if (!looping) live();
+}
+function closeCam() { stream?.getTracks().forEach(t => t.stop()); stream = null; $('#video').srcObject = null; $('#outline polygon').setAttribute('points', ''); }
+/* looks for the page a few times a second and takes the photo once it holds still */
+async function live() {
+  looping = true; const v = $('#video'), c = document.createElement('canvas'), x = c.getContext('2d', { willReadFrequently: true });
+  while (stream) {
+    const t = performance.now();
+    if (v.videoWidth && !shooting && !document.hidden) {
+      const k = 320 / Math.max(v.videoWidth, v.videoHeight); c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
+      x.drawImage(v, 0, 0, c.width, c.height);
+      const f = await watch('detect', { image: x.getImageData(0, 0, c.width, c.height) }).catch(() => null);
+      if (!stream) break;
+      const q = f && f.quad, box = $('.finder').getBoundingClientRect(), s = Math.min(box.width / v.videoWidth, box.height / v.videoHeight);
+      const o = $('#outline'); o.style.width = v.videoWidth * s + 'px'; o.style.height = v.videoHeight * s + 'px';
+      $('polygon', o).setAttribute('points', q ? q.map(p => p.map(n => (n * 100).toFixed(2)).join()).join(' ') : '');
+      const move = q && lastQuad ? Math.max(...q.map((p, i) => Math.hypot(p[0] - lastQuad[i][0], p[1] - lastQuad[i][1]))) : 1;
+      if (!q || move > 0.09) armed = true; // a new page has come into view
+      still = q && move < 0.022 ? still + 1 : 0; lastQuad = q; o.classList.toggle('hold', still > 1);
+      if (auto && armed) $('#hint').textContent = still > 1 ? 'Hold still' : HINT[mode];
+      if (auto && armed && still >= 5) { armed = false; still = 0; await shoot(); }
+    }
+    await new Promise(r => setTimeout(r, Math.max(40, 190 - (performance.now() - t))));
+  }
+  looping = false;
+}
+async function shoot() {
+  if (!stream || shooting) return; shooting = true;
+  try {
+    const v = $('#video'), track = stream.getVideoTracks()[0]; let blob = null;
+    if (self.ImageCapture && !prefs.noPhoto) { // full camera resolution where the phone offers it
+      try { blob = await Promise.race([new ImageCapture(track).takePhoto(), new Promise((_, n) => setTimeout(() => n(new Error('slow')), 5000))]); } catch { blob = null; }
+    }
+    if (!blob || !blob.size) { const c = el('canvas', { width: v.videoWidth, height: v.videoHeight }); c.getContext('2d').drawImage(v, 0, 0); blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.93)); }
+    const f = $('#flash'); f.classList.remove('on'); void f.offsetWidth; f.classList.add('on'); navigator.vibrate?.(30);
+    if (!doc) doc = await newDoc(), pages = new Map();
+    taken.push(blob); camCount(blob); addPhotos([blob], { mode });
+    $('#hint').textContent = mode === 'card' && taken.length === 1 ? 'Now turn the card over' : mode === 'book' ? 'Got it. Turn the page' : 'Got it. Next page';
+  } catch (e) { failed(e); } finally { shooting = false; }
+}
+function camCount(blob) {
+  const im = $('#last img'); $('#last b').textContent = taken.length || '';
+  if (blob) { if (im.src) URL.revokeObjectURL(im.src); im.src = URL.createObjectURL(blob); im.hidden = false; } else if (!taken.length) im.hidden = true;
+}
+function setMode(m) { mode = prefs.mode = m; savePrefs(); $$('[data-mode]').forEach(b => b.setAttribute('aria-checked', b.dataset.mode === m)); $('#hint').textContent = HINT[m]; }
+function setAuto(a) { auto = prefs.auto = a; savePrefs(); const b = $('#auto'); b.setAttribute('aria-pressed', a); b.textContent = a ? 'Auto capture on' : 'Auto capture off'; }
+
+/* ---------- page editor ---------- */
+let tool = '', big = null, draft = null, brush = 0.02;
+async function showBig() {
+  const p = cur; if (!p) return; const i = doc.order.indexOf(p.id);
+  $('#pageno').textContent = `Page ${i + 1} of ${doc.order.length}`; $('[data-do=prev]').disabled = i < 1; $('[data-do=next]').disabled = i >= doc.order.length - 1;
+  const b = await Store.get('blobs', p.id + ':p'); if (p !== cur) return;
+  $('#busy').hidden = !!b; const im = $('#big'); if (big) URL.revokeObjectURL(big);
+  big = b ? URL.createObjectURL(b) : null; if (big) { im.src = big; await im.decode().catch(() => {}); } else im.removeAttribute('src');
+  if (p === cur && tool === 'erase') startErase();
+}
+function setTool(t) {
+  tool = tool === t && t !== 'crop' ? '' : t; draft = null; if (!$('#toast button')) $('#toast').hidden = true;
+  $$('#pagenav button').forEach(b => b.setAttribute('aria-pressed', b.dataset.do === 't-' + tool));
+  $('#corners').hidden = $('#lens').hidden = true; $('#work').hidden = true; $('#big').hidden = false; $('#pagenav').hidden = false; $('#tools').replaceChildren();
+  if (!cur) return;
+  if (tool === 'look') lookTools(); if (tool === 'crop') startCrop(); if (tool === 'erase') startErase();
+}
+const busy = async pr => { $('#busy').hidden = false; await pr; $('#busy').hidden = true; };
+function lookTools() {
+  const p = cur, t = $('#tools');
+  LOOKS.forEach(([v, n]) => t.append(el('button', { textContent: n, 'aria-pressed': p.filter === v, onclick: () => { busy(setPage(p, { filter: v })); $$('#tools>button').forEach((b, i) => LOOKS[i] && b.setAttribute('aria-pressed', LOOKS[i][0] === v)); } })));
+  t.append(el('button', { textContent: 'Remove fingers', 'aria-pressed': p.fingers !== false, onclick() { const on = p.fingers === false; this.setAttribute('aria-pressed', on); busy(setPage(p, { fingers: on })); } }));
+  for (const [k, n] of [['bright', 'Brightness'], ['contrast', 'Contrast']]) t.append(el('label', {}, n, el('input', { type: 'range', min: -50, max: 50, value: p[k], onchange() { busy(setPage(p, { [k]: +this.value })); } })));
+  if (doc.order.length > 1) t.append(el('button', { textContent: 'Use this look on all pages', onclick: () => { prefs.look = p.filter; savePrefs(); doc.order.forEach(i => { const q = pages.get(i); if (q !== p) setPage(q, { filter: p.filter, bright: p.bright, contrast: p.contrast }); }); toast('Changing all pages'); } }));
+}
+/* crop: drag the four corners over the original photo */
+async function startCrop() {
+  const p = cur, blob = await Store.get('blobs', p.id + ':o'); if (!blob || tool !== 'crop' || p !== cur) return;
+  const bm = await createImageBitmap(blob); if (tool !== 'crop' || p !== cur) return bm.close();
+  const st = $('#stage'), W = st.clientWidth - 56, H = st.clientHeight - 30, k = Math.min(W / bm.width, H / bm.height), c = $('#work'), w = bm.width * k, h = bm.height * k, dpr = Math.min(2, devicePixelRatio || 1);
+  const ts = { quad: p.quad.map(q => q.slice()), bend: p.bend, turns: p.turns, moved: false }; draft = ts;
+  c.width = w * dpr; c.height = h * dpr; c.style.cssText = `width:${w}px;height:${h}px`; c.getContext('2d').drawImage(bm, 0, 0, c.width, c.height);
+  const src = el('canvas', { width: Math.min(bm.width, 1600), height: Math.min(bm.width, 1600) / bm.width * bm.height }); src.getContext('2d').drawImage(bm, 0, 0, src.width, src.height); bm.close();
+  $('#big').hidden = true; c.hidden = false; c.onpointerdown = null; const box = $('#corners'); box.hidden = false; box.style.cssText = `width:${w}px;height:${h}px`;
+  const poly = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); poly.setAttribute('viewBox', '0 0 1 1'); poly.setAttribute('preserveAspectRatio', 'none'); poly.innerHTML = '<polygon/>';
+  const outline = () => { // shows the bowed edges too
+    const q = draft.quad, b = draft.bend, pts = [], f = (k, u) => u * (1 - u) * (k[0] + k[1] * (u - 0.5)), mix = (a, c, t) => [a[0] + (c[0] - a[0]) * t, a[1] + (c[1] - a[1]) * t];
+    for (let i = 0; i <= 12; i++) { const u = i / 12; pts.push(mix(mix(q[0], q[1], u), mix(q[3], q[2], u), b ? f(b.top, u) : 0)); }
+    for (let i = 12; i >= 0; i--) { const u = i / 12; pts.push(mix(mix(q[0], q[1], u), mix(q[3], q[2], u), 1 + (b ? f(b.bottom, u) : 0))); }
+    poly.firstChild.setAttribute('points', pts.map(p => p.join()).join(' '));
+  };
+  const names = ['Top left', 'Top right', 'Bottom right', 'Bottom left'];
+  const hs = names.map((n, i) => el('button', { 'aria-label': n + ' corner, use arrow keys to move' }));
+  const place = () => { hs.forEach((b, i) => { b.style.left = draft.quad[i][0] * 100 + '%'; b.style.top = draft.quad[i][1] * 100 + '%'; }); outline(); };
+  const lens = $('#lens'), lx = lens.getContext('2d');
+  const look = (x, y) => { // magnifier, kept away from the finger
+    lens.hidden = false; lens.style.left = x < 0.5 ? 'auto' : '12px'; lens.style.right = x < 0.5 ? '12px' : 'auto'; const r = src.width * 0.05; lx.fillStyle = '#000'; lx.fillRect(0, 0, 120, 120);
+    lx.drawImage(src, x * src.width - r, y * src.height - r, 2 * r, 2 * r, 0, 0, 120, 120); lx.strokeStyle = '#d42a14'; lx.lineWidth = 2; lx.beginPath(); lx.moveTo(60, 44); lx.lineTo(60, 76); lx.moveTo(44, 60); lx.lineTo(76, 60); lx.stroke();
+  };
+  hs.forEach((b, i) => {
+    let off = null; const set = (x, y) => { draft.quad[i] = [clamp(x, 0, 1), clamp(y, 0, 1)]; draft.moved = true; place(); };
+    b.onpointerdown = e => { b.setPointerCapture(e.pointerId); const r = box.getBoundingClientRect(); off = [e.clientX - r.left - draft.quad[i][0] * w, e.clientY - r.top - draft.quad[i][1] * h]; look(...draft.quad[i]); e.preventDefault(); };
+    b.onpointermove = e => { if (!off) return; const r = box.getBoundingClientRect(); set((e.clientX - r.left - off[0]) / w, (e.clientY - r.top - off[1]) / h); look(...draft.quad[i]); };
+    b.onpointerup = b.onpointercancel = () => { off = null; lens.hidden = true; };
+    b.onkeydown = e => { const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]; if (d) { e.preventDefault(); set(draft.quad[i][0] + d[0] * 0.004, draft.quad[i][1] + d[1] * 0.004); } };
+  });
+  box.replaceChildren(poly, ...hs); place(); $('#pagenav').hidden = true;
+  const flat = el('button', { textContent: 'Flatten curve', hidden: !p.bend, 'aria-pressed': !!p.bend, onclick() { const on = !draft.bend; draft.bend = on ? ts.found || p.bend : null; this.setAttribute('aria-pressed', on); outline(); } });
+  $('#tools').replaceChildren(
+    el('button', { textContent: 'Find page', onclick: async () => { const f = await work('find', { blob }); if (!f || !draft) return toast('No clear paper edge found. Drag the corners by hand.'); Object.assign(draft, f, { found: f.bend, moved: true }); flat.hidden = !f.bend; flat.setAttribute('aria-pressed', !!f.bend); place(); } }),
+    el('button', { textContent: 'Whole photo', onclick: () => { Object.assign(draft, { quad: [[0, 0], [1, 0], [1, 1], [0, 1]], bend: null, turns: 0, moved: true }); flat.hidden = true; place(); } }), flat,
+    el('button', { textContent: 'Cancel', onclick: () => setTool('') }),
+    el('button', { textContent: 'Apply crop', 'aria-pressed': true, onclick: () => {
+      const q = draft.quad, bad = q.some((a, i) => { const b = q[(i + 1) % 4], c = q[(i + 2) % 4]; return (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]) <= 0.002; });
+      if (bad) return toast('The corners cross each other. Move them so they surround the page.');
+      const ch = { quad: q, bend: draft.bend, turns: draft.turns, strokes: draft.moved ? [] : p.strokes, found: true }; setTool(''); busy(setPage(p, ch));
+    } }));
+}
+/* erase: paint over marks with the paper colour */
+function startErase() {
+  const im = $('#big'), c = $('#work'), p = cur; if (!im.naturalWidth) return;
+  const st = $('#stage'), k = Math.min((st.clientWidth - 28) / im.naturalWidth, (st.clientHeight - 8) / im.naturalHeight), w = im.naturalWidth * k, h = im.naturalHeight * k;
+  c.width = w; c.height = h; c.style.cssText = `width:${w}px;height:${h}px`; c.hidden = false; const x = c.getContext('2d'); let line = null;
+  const turn = ((p.turns % 4) + 4) % 4; // strokes are kept as if the page had not been rotated
+  const un = ([a, b]) => turn === 1 ? [b, 1 - a] : turn === 2 ? [1 - a, 1 - b] : turn === 3 ? [1 - b, a] : [a, b];
+  const at = e => { const r = c.getBoundingClientRect(); return [clamp((e.clientX - r.left) / w, 0, 1), clamp((e.clientY - r.top) / h, 0, 1)]; };
+  const draw = (a, b) => { x.strokeStyle = '#d42a1488'; x.lineWidth = brush * w * 2; x.lineCap = 'round'; x.beginPath(); x.moveTo(a[0] * w, a[1] * h); x.lineTo(b[0] * w + 0.01, b[1] * h); x.stroke(); };
+  c.onpointerdown = e => { c.setPointerCapture(e.pointerId); line = [at(e)]; draw(line[0], line[0]); e.preventDefault(); };
+  c.onpointermove = e => { if (!line) return; const n = at(e); draw(line.at(-1), n); line.push(n); };
+  c.onpointerup = c.onpointercancel = () => { if (!line) return; const s = { r: turn % 2 ? brush * w / h : brush, p: line.map(un) }; line = null; busy(setPage(p, { strokes: [...(p.strokes || []), s] })); };
+  $('#tools').replaceChildren(el('label', {}, 'Brush size', el('input', { type: 'range', min: 5, max: 60, value: brush * 1000, oninput() { brush = this.value / 1000; } })),
+    el('button', { textContent: 'Undo last', disabled: !p.strokes?.length, onclick: () => busy(setPage(p, { strokes: p.strokes.slice(0, -1) })) }), el('button', { textContent: 'Done', onclick: () => setTool('') }));
+}
+
+/* ---------- reading text ---------- */
+let reader = null, readerLangs = '', ocrBusy = false, ocrStop = false, ocrTick = null;
+const plain = p => p.text ? p.text.paras.map(a => a.join('\n')).join('\n\n') : '';
+async function getReader(langs, say) {
+  if (reader && readerLangs === langs.join()) return reader;
+  if (reader) { await reader.terminate(); reader = null; }
+  if (!self.Tesseract) await new Promise((ok, no) => document.head.append(el('script', { src: 'vendor/tesseract.min.js', onload: ok, onerror: () => no(new Error('the text reader could not load. Check your internet connection.')) })));
+  say(`Getting ${langs.map(c => LANGS.find(l => l[0] === c)[1]).join(', ')} (needs internet the first time)`);
+  const base = new URL('vendor/', document.baseURI).href, langPath = new URL('lang', document.baseURI).href;
+  reader = await Tesseract.createWorker(langs.join('+'), 1, { langPath, workerPath: base + 'worker.min.js', corePath: base, workerBlobURL: false, cacheMethod: 'none', logger: m => m.status === 'recognizing text' && ocrTick?.(m.progress) });
+  readerLangs = langs.join(); return reader;
+}
+async function readPage(p, langs, say) {
+  const w = await getReader(langs, say), blob = await Store.get('blobs', p.id + ':p');
+  const { data } = await w.recognize(blob, {}, { text: false, blocks: true, hocr: false, tsv: false });
+  const lines = [], paras = [];
+  for (const b of data.blocks || []) for (const g of b.paragraphs) {
+    const para = [];
+    for (const l of g.lines) {
+      const ws = l.words.filter(o => o.text.trim() && o.confidence > 25); if (!ws.length) continue;
+      para.push(ws.map(o => o.text).join(' '));
+      lines.push({ y0: l.bbox.y0 / p.h, y1: l.bbox.y1 / p.h, words: ws.map(o => ({ t: o.text, x0: o.bbox.x0 / p.w, x1: o.bbox.x1 / p.w })) });
+    }
+    if (para.length) paras.push(para);
+  }
+  p.text = { langs: langs.join('+'), lines, paras }; await savePage(p);
+}
+/* reads the given pages with a progress sheet; true when all are read */
+async function readAll(ps, langs) {
+  await ready(ps); ocrBusy = true; ocrStop = false; let lock = null; try { lock = await navigator.wakeLock?.request('screen'); } catch {}
+  const label = el('p', { role: 'status' }), bar = el('progress', { max: ps.length, value: 0 });
+  sheet(el('h2', { textContent: 'Reading text' }), label, bar, el('p', { className: 'note', textContent: 'Keep this page open. It all happens on your phone.' }), el('div', { className: 'acts' }, el('button', { textContent: 'Stop', onclick: () => $('#sheet').close() }))).onclose = () => { ocrStop = true; };
+  try {
+    for (let i = 0; i < ps.length && !ocrStop; i++) {
+      const say = t => { label.textContent = t; }; ocrTick = v => { bar.value = i + v; };
+      await getReader(langs, say); say(`Page ${i + 1} of ${ps.length}`); await readPage(ps[i], langs, say); bar.value = i + 1;
+    }
+    return !ocrStop;
+  } catch (e) { reader?.terminate(); reader = null; $('#sheet').close(); failed(e); return false; }
+  finally { ocrBusy = false; ocrTick = null; lock?.release?.(); info(); }
+}
+function langPicker() {
+  let langs = prefs.langs?.length ? prefs.langs : ['eng'];
+  return [el('h3', { textContent: 'Languages on the page' }), chips(LANGS, langs, v => { prefs.langs = v; savePrefs(); }, true)];
+}
+const langs = () => prefs.langs?.length ? prefs.langs : ['eng'];
+function askOCR(ps, after) {
+  const fresh = ps.filter(p => !p.text);
+  sheet(el('h2', { textContent: 'Read text' }), ...langPicker(), el('p', { className: 'note', textContent: 'Choose only what is on the page: fewer languages is faster and more accurate. Handwriting is often misread.' }),
+    el('div', { className: 'acts' }, fresh.length ? el('button', { className: 'do', textContent: fresh.length === ps.length ? `Read ${count(ps.length, 'page')}` : `Read ${count(fresh.length, 'new page')}`, onclick: async () => { if (await readAll(fresh, langs())) after(); } }) : null,
+      fresh.length < ps.length ? el('button', { textContent: 'Read all again', onclick: async () => { if (await readAll(ps, langs())) after(); } }) : null,
+      fresh.length < ps.length ? el('button', { textContent: 'Show text', onclick: after }) : null));
+}
+function showText(ps) {
+  const all = ps.map(plain).filter(Boolean).join('\n\n'), ta = el('textarea', { value: all || 'No text was found.', 'aria-label': 'Text from the page', readOnly: true });
+  sheet(el('h2', { textContent: ps.length > 1 ? `Text from ${count(ps.length, 'page')}` : 'Text on this page' }), ta, el('div', { className: 'acts' },
+    el('button', { className: 'do', textContent: 'Copy text', disabled: !all, onclick: async () => { try { await navigator.clipboard.writeText(all); toast('Copied'); } catch { ta.select(); document.execCommand('copy'); toast('Copied'); } $('#sheet').close(); } }),
+    el('button', { textContent: 'Read again in another language', onclick: () => { ps.forEach(p => { p.text = null; }); askOCR(ps, () => showText(ps)); } })));
+}
+
+/* ---------- saving ---------- */
+const FONT = Uint8Array.from(atob('AAEAAAAKAIAAAwAgT1MvMlbeyJQAAAEoAAAAYGNtYXAACgA0AAABlAAAAB5nbHlmFSJBJAAAAbwAAAAYaGVhZAt48WUAAACsAAAANmhoZWEMAgQDAAAA5AAAACRobXR4BAAAAAAAAYgAAAAMbG9jYQAMAAwAAAG0AAAACG1heHAABQAFAAABCAAAACBuYW1l8usW2gAAAdQAAABLcG9zdAABAAEAAAIgAAAAIAABAAAAAQAAsJJw3F8PPPUEBwgAAAAAAM+a/G4AAAAA1MOn8gAAAAAEAAgAAAAAEAACAAAAAAAAAAEAAAgA//8AAAQAAAAAAAQAAAEAAAAAAAAAAAAAAAAAAAADAAEAAAADAAQAAQAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAwAAAZAABQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAUAAQABAAAAAAAAAAAAAAAAAAAAAAAAAAAAR09PRwBAAAAAAAAB//8AAAABAAGAAAAAAAAAAAAAAAAAAAABAAAAAAAABAAAAAAAAAAAAAACAAEAAAAAABQAAwAAAAAAFAAGAAoAAAAAAAAAAAAAAAAADAAMAAEAAAAABAAIAAADAAAxIREhBAD8AAgAAAAAAwAqAAAAAwAAAAUAFgAAAAEAAAAAAAUACwAWAAMAAQQJAAUAFgAAAFYAZQByAHMAaQBvAG4AIAAxAC4AMFZlcnNpb24gMS4wAAABAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAA'), c => c.charCodeAt(0));
+const cleanName = s => (s.replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim() || 'Scan').slice(0, 120);
+function askExport() {
+  const o = Object.assign({ kind: 'pdf', size: 'fit', quality: 'high', search: false }, prefs.out), set = (k, v) => { o[k] = v; prefs.out = { ...o }; savePrefs(); show(); };
+  const pw = el('input', { type: 'password', className: 'field', placeholder: 'Leave empty for none', autocomplete: 'new-password', 'aria-label': 'PDF password' });
+  const name = el('input', { className: 'field', value: doc.name, 'aria-label': 'File name', maxLength: 120 });
+  const some = picking && picked.size ? chosen() : doc.order.map(i => pages.get(i));
+  const only = f => el('div', { className: 'stack' }, ...f);
+  const pdfPart = only([el('h3', { textContent: 'Paper size' }), chips([['fit', 'Same as page'], ['a4', 'A4'], ['letter', 'Letter'], ['legal', 'Legal']], [o.size], v => set('size', v)), el('h3', { textContent: 'Password' }), pw]);
+  const qual = only([el('h3', { textContent: 'File size' }), chips([['high', 'Best quality'], ['medium', 'Medium'], ['small', 'Small, for sending']], [o.quality], v => set('quality', v))]);
+  const box = el('input', { type: 'checkbox', checked: o.search, onchange() { set('search', this.checked); } }), search = el('label', { className: 'check' }, box, 'Make the text searchable and selectable');
+  const lang = only(langPicker());
+  const show = () => { pdfPart.hidden = search.hidden = o.kind !== 'pdf'; qual.hidden = o.kind === 'docx' || o.kind === 'txt'; lang.hidden = !(o.kind === 'docx' || o.kind === 'txt' || (o.kind === 'pdf' && o.search)) || some.every(p => p.text); };
+  sheet(el('h2', { textContent: `Save ${count(some.length, 'page')}` }), name, chips([['pdf', 'PDF'], ['jpg', 'Photos'], ['docx', 'Word'], ['txt', 'Text']], [o.kind], v => set('kind', v)), search, lang, qual, pdfPart,
+    el('div', { className: 'acts' }, el('button', { className: 'do', textContent: 'Make file', onclick: () => { const nm = name.value.trim(); if (nm && nm !== doc.name && some.length === doc.order.length) { doc.name = nm; saveDoc(doc); $('#docname').value = nm; } build(some, { ...o, password: pw.value, name: cleanName(nm || doc.name) }); } })));
+  show();
+}
+async function build(ps, o) {
+  await ready(ps);
+  if (o.kind === 'docx' || o.kind === 'txt' || (o.kind === 'pdf' && o.search)) { const fresh = ps.filter(p => !p.text); if (fresh.length && !await readAll(fresh, langs())) return; }
+  const label = el('p', { role: 'status', textContent: 'Starting' }), bar = el('progress', { max: ps.length, value: 0 }); let stop = false;
+  sheet(el('h2', { textContent: 'Making your file' }), label, bar).onclose = () => { stop = true; };
+  const tick = n => { bar.value = n; label.textContent = `Page ${n} of ${ps.length}`; if (stop) throw new Error('stopped'); };
+  const LIMIT = { medium: [1900, 0.72], small: [1300, 0.55] }[o.quality];
+  const image = async p => { const blob = await Store.get('blobs', p.id + ':p'); return LIMIT ? work('shrink', { blob, side: LIMIT[0], quality: LIMIT[1] }) : { blob, w: p.w, h: p.h }; };
+  try {
+    let file, ext = o.kind;
+    if (o.kind === 'pdf') file = await Files.pdf({ count: ps.length, title: o.name, size: o.size, password: o.password, font: FONT, onPage: tick, getPage: async i => ({ ...await image(ps[i]), lines: o.search && ps[i].text ? ps[i].text.lines : null }) });
+    else if (o.kind === 'txt') file = new Blob(['\ufeff' + ps.map(plain).join('\n\n')], { type: 'text/plain' });
+    else if (o.kind === 'docx') file = await Files.word(ps.map(p => p.text ? p.text.paras.map(a => a.join(' ')) : []));
+    else if (ps.length === 1) file = (await image(ps[0])).blob;
+    else { ext = 'zip'; const pad = String(ps.length).length; file = await Files.zip(ps.length, async i => { tick(i + 1); return { name: `${o.name} ${String(i + 1).padStart(pad, '0')}.jpg`, data: (await image(ps[i])).blob }; }); }
+    if (!stop) offer(file, `${o.name}.${ext}`);
+  } catch (e) { if (!stop) { $('#sheet').close(); failed(e); } }
+}
+function offer(blob, filename) {
+  const TYPES = { pdf: 'application/pdf', jpg: 'image/jpeg', txt: 'text/plain', zip: 'application/zip', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
+  const f = new File([blob], filename, { type: TYPES[filename.split('.').pop()] }); let can = false; try { can = !!navigator.canShare?.({ files: [f] }); } catch {}
+  sheet(el('h2', { textContent: 'Your file is ready' }), el('p', { textContent: `${filename}, ${size(blob.size)}` }), el('div', { className: 'acts' },
+    el('button', { className: 'do', textContent: 'Save to phone', onclick: () => { const u = URL.createObjectURL(f), a = el('a', { href: u, download: filename }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 120000); toast('Saved. Look in your Downloads.', null, null, 3500); } }),
+    can ? el('button', { textContent: 'Share (WhatsApp, email…)', onclick: async () => { try { await navigator.share({ files: [f], title: filename }); } catch (e) { if (e.name !== 'AbortError') toast('This phone could not share the file. Save it, then share it from Downloads.'); } } }) : null,
+    el('button', { textContent: 'Close', onclick: () => $('#sheet').close() })));
+}
+
+/* ---------- getting around ---------- */
+const go = h => { location.hash = h; };
+async function route() {
+  const h = location.hash.slice(1), id = h.slice(h.indexOf('-') + 1); let v = 'home';
+  if (!$('#toast button')) $('#toast').hidden = true;
+  if ($('#sheet').open) $('#sheet').close();
+  if (h === 'camera') v = 'cam';
+  else if (h.startsWith('doc-') && await useDoc(id)) v = 'doc';
+  else if (h.startsWith('page-')) {
+    if (!pages.has(id) || !doc) { const p = await Store.get('pages', id); if (p && docs.some(d => d.id === p.doc)) await useDoc(p.doc); }
+    if (pages.has(id) && doc.order.includes(id)) v = 'page';
+  }
+  if (v !== 'cam') closeCam();
+  $$('.view').forEach(s => { s.hidden = s.id !== v; }); document.body.style.overflow = v === 'cam' || v === 'page' ? 'hidden' : '';
+  if (v === 'home') { doc = null; cur = null; drawHome(); scrollTo(0, 0); }
+  if (v === 'doc') { cur = null; drawDoc(); }
+  if (v === 'cam') openCam();
+  if (v === 'page') { cur = pages.get(id); setTool(''); showBig(); }
+}
+const leave = to => { if (history.length > 1 && history.state !== 'root') history.back(); else location.replace('#' + to); };
+const step = n => { const i = doc.order.indexOf(cur.id) + n; if (doc.order[i]) location.replace('#page-' + doc.order[i]); };
+async function takeFiles(list, m = 'page') {
+  const imgs = [...list].filter(f => !f.type || f.type.startsWith('image/')); if (!imgs.length) return;
+  if (!doc) { const d = await newDoc(); await useDoc(d.id); }
+  const d = doc; if (location.hash !== '#doc-' + d.id) go('doc-' + d.id);
+  navigator.storage?.persist?.(); await addPhotos(imgs, { mode: m, d });
+}
+const acts = {
+  home: () => go(''), scan: () => { navigator.storage?.persist?.(); go('camera'); }, import: () => $('#files').click(),
+  sample: async () => takeFiles([new File([await (await fetch('sample.jpg')).blob()], 'sample.jpg', { type: 'image/jpeg' })]),
+  pick: () => { picking = !picking; moving = false; picked.clear(); drawDoc(); },
+  ocr: () => { const ps = doc.order.map(i => pages.get(i)); askOCR(ps, () => showText(ps)); }, export: askExport,
+  'p-all': () => { const all = picked.size === doc.order.length; picked = new Set(all ? [] : doc.order); drawDoc(); },
+  'p-move': () => { if (!need(1)) return; if (picked.size === doc.order.length) return toast('All pages are selected, so there is nowhere to move them.'); moving = true; info(); scrollTo({ top: 0 }); toast('Tap a page to put them before it', 'To the end', async () => { if (!moving) return; moving = false; doc.order = [...doc.order.filter(i => !picked.has(i)), ...doc.order.filter(i => picked.has(i))]; await saveDoc(doc); drawDoc(); }, 30000); },
+  'p-turn': () => need(1) && chosen().forEach(p => setPage(p, { turns: p.turns + 1 })),
+  'p-look': () => need(1) && sheet(el('h2', { textContent: 'Look for ' + count(picked.size, 'page') }), chips(LOOKS, [], v => { chosen().forEach(p => setPage(p, { filter: v })); $('#sheet').close(); })),
+  'p-split': () => need(1) && splitPages(chosen()),
+  'p-join': () => { if (picked.size < 2 || picked.size > 4) return toast('Select 2 to 4 pages, such as the front and back of a card.'); joinPages(chosen()).catch(failed); },
+  'p-delete': () => { if (!need(1)) return; const ids = [...picked]; picked.clear(); picking = false; remove(ids); },
+  camclose: () => { if (doc && doc.order.length + taken.length) location.replace('#doc-' + doc.id); else leave(''); },
+  auto: () => setAuto(!auto), shoot, torch: () => { const t = stream?.getVideoTracks()[0], b = $('#torch'), on = b.ariaPressed !== 'true'; t?.applyConstraints({ advanced: [{ torch: on }] }).then(() => { b.ariaPressed = on; }).catch(() => toast('The light is not available.')); },
+  pageback: () => location.replace('#doc-' + doc.id), prev: () => step(-1), next: () => step(1),
+  't-crop': () => setTool('crop'), 't-look': () => setTool('look'), 't-erase': () => setTool('erase'),
+  't-turn': () => { setTool(''); busy(setPage(cur, { turns: cur.turns + 1 })); },
+  't-text': () => { const p = cur; p.text ? showText([p]) : askOCR([p], () => showText([p])); },
+  't-delete': () => { const p = cur; location.replace('#doc-' + doc.id); remove([p.id]); }
+};
+document.addEventListener('click', e => { const b = e.target.closest('[data-do],[data-mode]'); if (!b) return; if (b.dataset.mode) return setMode(b.dataset.mode); Promise.resolve().then(acts[b.dataset.do]).catch(failed); });
+$('#files').onchange = e => { const l = [...e.target.files]; e.target.value = ''; takeFiles(l).catch(failed); };
+$('#snap').onchange = e => { const l = [...e.target.files]; e.target.value = ''; takeFiles(l, mode).catch(failed); };
+$('#docname').onchange = e => { doc.name = e.target.value.trim() || doc.name; e.target.value = doc.name; saveDoc(doc); };
+$('#docname').onkeydown = e => { if (e.key === 'Enter') e.target.blur(); };
+let findTimer; $('#find').oninput = () => { clearTimeout(findTimer); findTimer = setTimeout(drawHome, 200); };
+addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); takeFiles(e.dataTransfer.files).catch(failed); });
+addEventListener('keydown', e => { if ($('#page').hidden || tool || $('#sheet').open) return; if (e.key === 'ArrowLeft') step(-1); if (e.key === 'ArrowRight') step(1); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && location.hash === '#camera' && stream && stream.getVideoTracks()[0].readyState === 'ended') { closeCam(); openCam(); } });
+addEventListener('hashchange', () => route().catch(failed));
+
+(async () => {
+  try { await Store.open(); } catch { $('#empty').hidden = false; return toast('This browser is not letting the site keep scans. Turn off private browsing and open it again.', null, null, 60000); }
+  docs = await Store.all('docs');
+  if (location.hash === '#camera') history.replaceState(null, '', '#');
+  await route();
+  // clear out anything left from deleted pages
+  const live = new Set(docs.flatMap(d => d.order)); for (const k of await Store.keys('pages')) if (!live.has(k)) await Store.dropPage(k);
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+})();
+}
