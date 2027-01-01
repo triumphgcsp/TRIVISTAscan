@@ -5,6 +5,7 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const prefs = (() => { try { return JSON.parse(localStorage.trivista || '{}'); } catch { return {}; } })();
+prefs.out = { kind: 'pdf', size: 'fit', quality: 'high', search: false, ...(prefs.v === 2 ? prefs.out : {}) }; prefs.v = 2;
 const savePrefs = () => { try { localStorage.trivista = JSON.stringify(prefs); } catch {} };
 const size = n => n > 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB';
 const count = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
@@ -49,8 +50,8 @@ const chips = (items, chosen, onpick, many) => {
 };
 const urls = new Map(); // one live address per thumbnail
 function thumbURL(p) {
-  const u = urls.get(p.id); if (u && u.b === p.thumb) return u.u;
-  if (u) URL.revokeObjectURL(u.u); const n = { b: p.thumb, u: URL.createObjectURL(p.thumb) }; urls.set(p.id, n); return n.u;
+  const pic = p.face || p.thumb, u = urls.get(p.id); if (u && u.b === pic) return u.u;
+  if (u) URL.revokeObjectURL(u.u); const n = { b: pic, u: URL.createObjectURL(pic) }; urls.set(p.id, n); return n.u;
 }
 function failed(err) {
   console.error(err);
@@ -61,8 +62,8 @@ function failed(err) {
 let docs = [], doc = null, pages = new Map(), cur = null, picked = new Set(), picking = false, moving = false;
 const saveDoc = d => { d.updated = Date.now(); return Store.put('docs', d); };
 const savePage = p => Store.put('pages', p);
-const newDoc = async () => {
-  const now = new Date(), d = { id: uid(), name: 'Scan ' + now.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) + ' ' + now.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }).replace(':', '.'), created: Date.now(), order: [] };
+const newDoc = async name => {
+  const now = new Date(), d = { id: uid(), name: name || 'Scan ' + now.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) + ' ' + now.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }).replace(':', '.'), created: Date.now(), order: [] };
   await saveDoc(d); docs.unshift(d); return d;
 };
 async function useDoc(id) {
@@ -76,14 +77,28 @@ async function useDoc(id) {
 
 /* ---------- pages ---------- */
 async function render(p, d = doc) {
-  const blob = await Store.get('blobs', p.id + ':o'); if (!blob) return;
-  const { quad, bend, turns, filter, bright, contrast, strokes, fingers } = p;
-  const r = await work('render', { blob, quad, bend, turns, filter, bright, contrast, strokes, fingers });
+  let r;
+  if (p.src) r = await Pdf.render(p);
+  else {
+    const blob = await Store.get('blobs', p.id + ':o'); if (!blob) return;
+    const { quad, bend, turns, filter, bright, contrast, strokes, fingers } = p;
+    r = await work('render', { blob, quad, bend, turns, filter, bright, contrast, strokes, fingers }); r.text = null;
+  }
   await Store.put('blobs', r.page, p.id + ':p');
-  Object.assign(p, { w: r.w, h: r.h, thumb: r.thumb, hidden: r.hidden, text: null });
+  Object.assign(p, { w: r.w, h: r.h, thumb: r.thumb, hidden: r.hidden, text: r.text, face: null });
+  if (p.items?.length) p.face = await faceOf(p);
   await savePage(p); if (d === doc) tile(p);
-  if (cur === p) showBig();
+  if (cur === p) await showBig();
 }
+/* small picture of the page with the things placed on it */
+async function faceOf(p) {
+  if (!p.items?.length || !p.thumb) return null;
+  await Items.load(p.items); const b = await createImageBitmap(p.thumb), c = el('canvas', { width: b.width, height: b.height }), x = c.getContext('2d'); x.drawImage(b, 0, 0); b.close();
+  for (const i of p.items) Items.draw(x, i, c.width, c.height);
+  return new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+}
+const face = async p => { try { p.face = await faceOf(p); await savePage(p); if (doc && p.doc === doc.id) tile(p); } catch (e) { failed(e); } };
+const turnPage = p => setPage(p, { turns: p.turns + 1, items: Items.turn(p.items) });
 /* adds photos one by one: store the photo, find the page, straighten, clean */
 function addPhotos(blobs, { mode = 'page', whole = false, d = doc } = {}) {
   let bad = 0, done = 0; const n = blobs.length;
@@ -104,6 +119,20 @@ function addPhotos(blobs, { mode = 'page', whole = false, d = doc } = {}) {
     info(); if (bad) toast(`${count(bad, 'photo')} could not be opened. Use JPG, PNG or WebP photos.`, null, null, 9000);
   });
 }
+/* PDF files: every page is kept as it is and stays sharp */
+async function addPDF(file, d = doc) {
+  const r = await queue(() => { info('Opening ' + (file.name || 'the PDF')); return Pdf.bring(file, d); }); if (!r) return info();
+  for (const p of r.pages) { d.order.push(p.id); if (d === doc) { pages.set(p.id, p); } } await saveDoc(d); if (d === doc) drawDoc();
+  if (r.signed) toast('This PDF carries a digital signature. It stays valid in your original file, but a changed copy saved here will not have it.', null, null, 12000); else if (r.locked) toast('This PDF is locked, so its pages were opened as pictures.', null, null, 8000);
+  const n = r.pages.length; r.pages.forEach((p, i) => queue(async () => { if (!d.order.includes(p.id)) return; if (n > 1) info(`Opening page ${i + 1} of ${n}`); await render(p, d); }).catch(failed)); await chain; info();
+}
+/* an imported page as a picture, for cropping, cleaning and erasing */
+function pictureFirst(p, then) {
+  if (!p.src) return then();
+  sheet(el('h2', { textContent: 'Turn this page into a picture?' }), el('p', { textContent: 'Crop, Look and Remove marks work on pictures. The page will look the same, but its letters will no longer be sharp at every zoom, and its text must be read again to be searched.' }), el('div', { className: 'acts' }, el('button', { className: 'do', textContent: 'Turn into a picture', onclick: async () => {
+    $('#sheet').close(); await busy(queue(async () => { const c = await Pdf.raster({ ...p, turns: 0 }, 2600); await Store.put('blobs', await Pdf.jpg(c, 0.93), p.id + ':o'); p.src = null; p.filter = 'photo'; p.quad = [[0, 0], [1, 0], [1, 1], [0, 1]]; await render(p); }).catch(failed)); then();
+  } }), el('button', { textContent: 'Leave it', onclick: () => $('#sheet').close() })));
+}
 const setPage = (p, change, draw = true) => { Object.assign(p, change); return draw ? queue(() => render(p)).catch(failed) : savePage(p); };
 /* removal can be undone until the message goes away */
 async function remove(ids) {
@@ -114,28 +143,58 @@ async function remove(ids) {
   setTimeout(async () => { if (undone) return; for (const p of gone) { await Store.dropPage(p.id); if (doc === d) pages.delete(p.id); } }, 6500);
 }
 
-/* ---------- home ---------- */
+/* ---------- home, files and favourites ---------- */
+let place = 'home', folder = '';
+const folders = () => [...new Set(docs.map(d => d.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b));
 async function drawHome() {
-  docs.sort((a, b) => b.updated - a.updated);
-  const q = $('#find').value.trim().toLowerCase(), list = $('#docs'), rows = [];
+  docs.sort((a, b) => b.updated - a.updated); const home = place === 'home';
+  $('#home').dataset.place = place; $('#listname').textContent = home ? 'Your scans' : place === 'fav' ? 'Favourites' : 'Files';
+  const q = $('#find').value.trim().toLowerCase(), list = $('#docs'), rows = [], fs = folders(); if (folder && !fs.includes(folder)) folder = '';
+  const fb = $('#folders'); fb.hidden = place !== 'files' || !docs.length; fb.replaceChildren(...['', ...fs].map(f => el('button', { textContent: f || 'All files', 'aria-pressed': f === folder, onclick: () => { folder = f; drawHome(); } })));
   const all = docs.length ? await Store.all('pages') : [], by = new Map(all.map(p => [p.id, p]));
-  for (const d of docs) {
+  let show = docs.filter(d => (place !== 'fav' || d.fav) && (place !== 'files' || !folder || d.folder === folder)); const more = home && !q && show.length > 4; if (more) show = show.slice(0, 4);
+  for (const d of show) {
     let hit = '';
     if (q && !d.name.toLowerCase().includes(q)) {
-      for (const [i, id] of d.order.entries()) { const t = by.get(id)?.text && plain(by.get(id)), at = t ? t.toLowerCase().indexOf(q) : -1; if (at >= 0) { hit = [i + 1, t.slice(Math.max(0, at - 24), at), t.slice(at, at + q.length), t.slice(at + q.length, at + q.length + 30)]; break; } }
+      for (const [i, id] of d.order.entries()) { const g = by.get(id), t = g && (g.text || g.items?.length) && plain(g), at = t ? t.toLowerCase().indexOf(q) : -1; if (at >= 0) { hit = [i + 1, t.slice(Math.max(0, at - 24), at), t.slice(at, at + q.length), t.slice(at + q.length, at + q.length + 30)]; break; } }
       if (!hit) continue;
     }
     const first = by.get(d.order.find(i => by.get(i)?.thumb));
     rows.push(el('li', {},
       el('button', { className: 'open', onclick: () => go('doc-' + d.id) },
         first ? el('img', { src: thumbURL(first), alt: '', loading: 'lazy' }) : el('i', { className: 'ph' }),
-        el('div', {}, el('strong', { textContent: d.name }), hit ? el('span', {}, `Page ${hit[0]}: ${hit[1]}`, el('mark', { textContent: hit[2] }), hit[3]) : el('span', { textContent: `${count(d.order.length, 'page')}, ${new Date(d.updated).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}` }))),
-      el('button', { className: 'ic', 'aria-label': 'Delete ' + d.name, onclick: () => askDelete(d), innerHTML: '<svg><use href="#i-bin"/></svg>' })));
+        el('div', {}, el('strong', { textContent: d.name }), hit ? el('span', {}, `Page ${hit[0]}: ${hit[1]}`, el('mark', { textContent: hit[2] }), hit[3]) : el('span', { textContent: [count(d.order.length, 'page'), new Date(d.updated).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }), d.folder].filter(Boolean).join(', ') }))),
+      el('button', { className: 'ic' + (d.fav ? ' on' : ''), 'aria-label': (d.fav ? 'Remove from favourites: ' : 'Add to favourites: ') + d.name, 'aria-pressed': !!d.fav, onclick: async () => { d.fav = !d.fav; await Store.put('docs', d); drawHome(); }, innerHTML: '<svg><use href="#i-star"/></svg>' }),
+      el('button', { className: 'ic', 'aria-label': 'More for ' + d.name, onclick: () => docMenu(d), innerHTML: '<svg><use href="#i-dots"/></svg>' })));
   }
-  if (q && !rows.length) rows.push(el('li', { className: 'note', textContent: 'Nothing found. Text can only be searched after you use Read text on a scan.' }));
+  if (!rows.length && docs.length) rows.push(el('li', { className: 'note', textContent: q ? 'Nothing found. The text inside a scan can be searched after you use Read text on it.' : place === 'fav' ? 'Tap the star beside a file to keep it here.' : 'This folder is empty.' }));
+  if (more) rows.push(el('li', {}, el('button', { className: 'txt', textContent: `See all ${docs.length} files`, onclick: () => go('files') })));
   list.replaceChildren(...rows); $('#homebar').hidden = !docs.length; $('#empty').hidden = !!docs.length;
   const e = navigator.storage?.estimate && await navigator.storage.estimate().catch(() => null);
-  $('#space').textContent = docs.length && e?.quota ? `Using ${size(e.usage)} on this device. About ${size(e.quota - e.usage)} is free for more scans.` : '';
+  $('#space').textContent = docs.length && e?.quota ? `Using ${size(e.usage)} on this device. About ${size(e.quota - e.usage)} is free for more files.` : '';
+}
+function docMenu(d) {
+  const b = (t, f, o) => el('button', { textContent: t, onclick: f, ...o }), shut = () => $('#sheet').close();
+  sheet(el('h2', { textContent: d.name }), el('div', { className: 'acts menu' },
+    b('Rename', async () => { const n = await ask('Rename', 'Name', 'text', d.name); if (n?.trim()) { d.name = n.trim(); await Store.put('docs', d); } drawHome(); if (doc === d) drawDoc(); }),
+    b(d.folder ? `Move out of or change folder (${d.folder})` : 'Put in a folder', () => folderSheet(d)),
+    b(d.fav ? 'Remove from favourites' : 'Add to favourites', async () => { d.fav = !d.fav; await Store.put('docs', d); shut(); drawHome(); }),
+    b('Make a copy', async () => { shut(); toast('Copying'); await copyInto(await newDoc(d.name + ' copy'), d); toast('Copied'); drawHome(); }),
+    b('Delete', () => askDelete(d), { className: 'warn' })));
+}
+function folderSheet(d) {
+  const f = el('input', { className: 'field', placeholder: 'New folder name', 'aria-label': 'New folder name', maxLength: 40 }), set = async v => { d.folder = v; await Store.put('docs', d); $('#sheet').close(); drawHome(); toast(v ? `Moved to ${v}` : 'Taken out of the folder'); };
+  sheet(el('h2', { textContent: 'Choose a folder' }), el('div', { className: 'chips' }, ...folders().map(v => el('button', { textContent: v, 'aria-pressed': v === d.folder, onclick: () => set(v) }))), f, el('div', { className: 'acts' }, el('button', { className: 'do', textContent: 'Make folder and move', onclick: () => f.value.trim() ? set(f.value.trim()) : toast('Type a folder name.') }), d.folder ? el('button', { textContent: 'No folder', onclick: () => set('') }) : null));
+}
+/* asks for one thing; null when closed */
+function ask(title, label, type = 'text', value = '') {
+  return new Promise(done => { let out = null; const i = el('input', { className: 'field', type, value, 'aria-label': label, placeholder: label, autocomplete: type === 'password' ? 'off' : 'on', maxLength: 120 }), ok = () => { out = i.value; d.close(); }; i.onkeydown = e => { if (e.key === 'Enter') ok(); };
+    const d = sheet(el('h2', { textContent: title }), i, el('div', { className: 'acts' }, el('button', { className: 'do', textContent: 'OK', onclick: ok }))); d.onclose = () => done(out); i.focus(); i.select?.(); });
+}
+/* copies pages, with everything on them, to another document */
+async function copyInto(to, from, list) {
+  for (const id of list || from.order) { const p = await Store.get('pages', id); if (!p) continue; const n = { ...p, id: uid(), doc: to.id }; for (const k of [':o', ':p']) { const b = await Store.get('blobs', id + k); if (b) await Store.put('blobs', b, n.id + k); } await Store.put('pages', n); to.order.push(n.id); }
+  await saveDoc(to);
 }
 function askDelete(d) {
   sheet(el('h2', { textContent: `Delete “${d.name}”?` }), el('p', { textContent: `${count(d.order.length, 'page')} will be removed from this device for good.` }),
@@ -148,10 +207,10 @@ function askDelete(d) {
 /* ---------- document ---------- */
 function info(text) {
   if (!doc) return;
-  const n = doc.order.length; $('#pick').hidden = !n; $$('#docnav [data-do=ocr],#docnav [data-do=export]').forEach(b => { b.disabled = !n; });
+  const n = doc.order.length; $('#pick').hidden = !n; $$('#docfoot [data-need]').forEach(b => { b.disabled = !n; });
   const read = doc.order.filter(i => pages.get(i)?.text).length;
   $('#docinfo').textContent = text || (moving ? 'Tap the page that should come after the moved pages.' : picking ? (picked.size ? `${count(picked.size, 'page')} selected` : 'Tap the pages you want to change.') :
-    n ? count(n, 'page') + (read ? `, text read on ${read === n ? (n === 1 ? 'it' : 'all') : read}` : '') + '. Tap a page to change it.' : 'No pages yet. Scan with the camera or choose photos.');
+    n ? count(n, 'page') + (read ? `, text read on ${read === n ? (n === 1 ? 'it' : 'all') : read}` : '') + '. Tap a page to change it.' : 'No pages yet. Scan with the camera, or add photos or a PDF.');
 }
 function makeTile(p) {
   const li = el('li', { id: 'p-' + p.id });
@@ -174,7 +233,7 @@ function drawDoc() {
   $('#docname').value = doc.name; const box = $('#pages');
   const want = doc.order.map(i => pages.get(i)).filter(Boolean);
   box.replaceChildren(...want.map(p => $('#p-' + p.id) || makeTile(p))); want.forEach(fillTile);
-  $('#docnav').hidden = picking; $('#picknav').hidden = !picking; $('#pick').textContent = picking ? 'Done' : 'Select';
+  $('#docfoot').hidden = picking; $('#picknav').hidden = !picking; $('#pick').textContent = picking ? 'Done' : 'Select';
   info();
 }
 async function tapPage(p) {
@@ -190,10 +249,11 @@ const chosen = () => doc.order.filter(i => picked.has(i)).map(i => pages.get(i))
 function need(n, why) { if (picked.size >= n) return true; toast(why || 'Tap one or more pages first.'); return false; }
 const ready = async ps => { if (ps.every(p => p.w)) return; await chain; };
 async function splitPages(ps) {
+  if (ps.some(p => p.src)) return toast('Split book works on photos. Open the page and turn it into a picture first.');
   for (const p of ps) await queue(async () => {
     const blob = await Store.get('blobs', p.id + ':o'), two = await work('split', { blob, quad: p.quad });
-    const q = { ...p, id: uid(), ...two[1], strokes: [], w: 0, thumb: null, text: null };
-    Object.assign(p, two[0], { strokes: [] });
+    const q = { ...p, id: uid(), ...two[1], strokes: [], items: [], w: 0, thumb: null, face: null, text: null };
+    Object.assign(p, two[0], { strokes: [], items: [] });
     await Store.put('blobs', blob, q.id + ':o'); await savePage(q); pages.set(q.id, q);
     doc.order.splice(doc.order.indexOf(p.id) + 1, 0, q.id); await saveDoc(doc); drawDoc();
     await render(p); await render(q);
@@ -201,12 +261,18 @@ async function splitPages(ps) {
 }
 async function joinPages(ps) {
   await ready(ps);
-  const blobs = []; for (const p of ps) blobs.push(await Store.get('blobs', p.id + ':p'));
+  const blobs = []; for (const p of ps) blobs.push(await flat(p));
   const sheetBlob = await work('join', { blobs }), at = doc.order.indexOf(ps[0].id);
   await addPhotos([sheetBlob], { whole: true });
   const made = doc.order.pop(); doc.order.splice(at, 0, made); await saveDoc(doc);
   picked.clear(); picking = false; await remove(ps.map(p => p.id));
   toast('Joined on one A4 page', null, null, 3000);
+}
+
+/* the page picture with everything on it */
+async function flat(p, side, only) {
+  let c; if (p.src && side) c = await Pdf.raster(p, side); else { const b = await createImageBitmap(await Store.get('blobs', p.id + ':p')); c = el('canvas', { width: b.width, height: b.height }); c.getContext('2d').drawImage(b, 0, 0); b.close(); }
+  const its = (p.items || []).filter(i => !only || i.type === only); if (!its.length && !p.src) return Store.get('blobs', p.id + ':p'); await Items.load(its); const x = c.getContext('2d'); its.forEach(i => Items.draw(x, i, c.width, c.height)); return new Promise(r => c.toBlob(r, 'image/jpeg', 0.9));
 }
 
 /* ---------- camera ---------- */
@@ -276,29 +342,38 @@ function setMode(m) { mode = prefs.mode = m; savePrefs(); $$('[data-mode]').forE
 function setAuto(a) { auto = prefs.auto = a; savePrefs(); const b = $('#auto'); b.setAttribute('aria-pressed', a); b.textContent = a ? 'Auto capture on' : 'Auto capture off'; }
 
 /* ---------- page editor ---------- */
-let tool = '', big = null, draft = null, brush = 0.02;
+let tool = '', tab = '', big = null, draft = null, brush = 0.02;
 async function showBig() {
   const p = cur; if (!p) return; const i = doc.order.indexOf(p.id);
   $('#pageno').textContent = `Page ${i + 1} of ${doc.order.length}`; $('[data-do=prev]').disabled = i < 1; $('[data-do=next]').disabled = i >= doc.order.length - 1;
   const b = await Store.get('blobs', p.id + ':p'); if (p !== cur) return;
+  if (tool === 'edit' && b) { $('#busy').hidden = true; await Editor.open(p, { cv: $('#work'), strip: $('#tools'), sign: tab === 'sign', ask: tab === 'sign' && !p.items?.length }); return; }
+  const pic = b && p.items?.length ? await flat(p) : b; if (p !== cur) return;
   $('#busy').hidden = !!b; const im = $('#big'); if (big) URL.revokeObjectURL(big);
-  big = b ? URL.createObjectURL(b) : null; if (big) { im.src = big; await im.decode().catch(() => {}); } else im.removeAttribute('src');
+  big = pic ? URL.createObjectURL(pic) : null; if (big) { im.src = big; await im.decode().catch(() => {}); } else im.removeAttribute('src');
   if (p === cur && tool === 'erase') startErase();
 }
-function setTool(t) {
-  tool = tool === t && t !== 'crop' ? '' : t; draft = null; if (!$('#toast button')) $('#toast').hidden = true;
-  $$('#pagenav button').forEach(b => b.setAttribute('aria-pressed', b.dataset.do === 't-' + tool));
-  $('#corners').hidden = $('#lens').hidden = true; $('#work').hidden = true; $('#big').hidden = false; $('#pagenav').hidden = false; $('#tools').replaceChildren();
-  if (!cur) return;
-  if (tool === 'look') lookTools(); if (tool === 'crop') startCrop(); if (tool === 'erase') startErase();
+function setTab(t) { // Edit, Sign, Adjust, More
+  tab = t; $$('#pagenav button').forEach(b => b.setAttribute('aria-pressed', b.dataset.do === 't-' + t)); prefs.tab = t; setTool(t === 'edit' || t === 'sign' ? 'edit' : '');
 }
-const busy = async pr => { $('#busy').hidden = false; await pr; $('#busy').hidden = true; };
+function setTool(t) {
+  const was = tool; tool = t; draft = null; if (was === 'edit') Editor.close(); if (!$('#toast button')) $('#toast').hidden = true;
+  $('#corners').hidden = $('#lens').hidden = true; const w = $('#work'); w.hidden = t !== 'edit'; w.style.cssText = ''; w.onpointerdown = w.onpointermove = w.onpointerup = null; $('#big').hidden = t === 'edit'; $('#pagefoot').hidden = false; $('#tools').replaceChildren();
+  if (!cur) return;
+  if (tool === 'edit' || was === 'edit') showBig(); if (tool === 'look') lookTools(); if (tool === 'crop') startCrop(); if (tool === 'erase') startErase();
+  if (!tool) { const b = (n, f, o) => el('button', { textContent: n, onclick: f, ...o }), p = cur, row = (...k) => $('#tools').append(el('div', { className: 'row' }, ...k));
+    if (tab === 'adjust') row(b('Crop', () => pictureFirst(p, () => setTool('crop'))), b('Look', () => pictureFirst(p, () => setTool('look'))), b('Rotate', () => busy(turnPage(p))), b('Remove marks', () => pictureFirst(p, () => setTool('erase'))));
+    if (tab === 'more') row(b('Read text', () => acts['t-text']()), b('Save this page', () => Tools.save([p])), b('Watermark', () => Tools.watermark()), b('Page numbers', () => Tools.numbers()), b('Delete page', () => acts['t-delete'](), { className: 'warn' })); }
+}
+const busy = async pr => { $('#busy').hidden = false; await pr; $('#busy').hidden = true; if (!tool) setTool(''); };
 function lookTools() {
   const p = cur, t = $('#tools');
-  LOOKS.forEach(([v, n]) => t.append(el('button', { textContent: n, 'aria-pressed': p.filter === v, onclick: () => { busy(setPage(p, { filter: v })); $$('#tools>button').forEach((b, i) => LOOKS[i] && b.setAttribute('aria-pressed', LOOKS[i][0] === v)); } })));
-  t.append(el('button', { textContent: 'Remove fingers', 'aria-pressed': p.fingers !== false, onclick() { const on = p.fingers === false; this.setAttribute('aria-pressed', on); busy(setPage(p, { fingers: on })); } }));
+  const t2 = el('div', { className: 'chips' }); t.append(t2);
+  LOOKS.forEach(([v, n]) => t2.append(el('button', { textContent: n, 'aria-pressed': p.filter === v, onclick: () => { busy(setPage(p, { filter: v })); $$('button', t2).forEach((b, i) => LOOKS[i] && b.setAttribute('aria-pressed', LOOKS[i][0] === v)); } })));
+  t2.append(el('button', { textContent: 'Remove fingers', 'aria-pressed': p.fingers !== false, onclick() { const on = p.fingers === false; this.setAttribute('aria-pressed', on); busy(setPage(p, { fingers: on })); } }));
   for (const [k, n] of [['bright', 'Brightness'], ['contrast', 'Contrast']]) t.append(el('label', {}, n, el('input', { type: 'range', min: -50, max: 50, value: p[k], onchange() { busy(setPage(p, { [k]: +this.value })); } })));
-  if (doc.order.length > 1) t.append(el('button', { textContent: 'Use this look on all pages', onclick: () => { prefs.look = p.filter; savePrefs(); doc.order.forEach(i => { const q = pages.get(i); if (q !== p) setPage(q, { filter: p.filter, bright: p.bright, contrast: p.contrast }); }); toast('Changing all pages'); } }));
+  if (doc.order.length > 1) t.append(el('button', { textContent: 'Use this look on all pages', onclick: () => { prefs.look = p.filter; savePrefs(); doc.order.forEach(i => { const q = pages.get(i); if (q !== p && !q.src) setPage(q, { filter: p.filter, bright: p.bright, contrast: p.contrast }); }); toast('Changing all pages'); } }));
+  t.append(el('button', { textContent: 'Done', 'aria-pressed': true, onclick: () => setTool('') }));
 }
 /* crop: drag the four corners over the original photo */
 async function startCrop() {
@@ -331,7 +406,7 @@ async function startCrop() {
     b.onpointerup = b.onpointercancel = () => { off = null; lens.hidden = true; };
     b.onkeydown = e => { const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]; if (d) { e.preventDefault(); set(draft.quad[i][0] + d[0] * 0.004, draft.quad[i][1] + d[1] * 0.004); } };
   });
-  box.replaceChildren(poly, ...hs); place(); $('#pagenav').hidden = true;
+  box.replaceChildren(poly, ...hs); place(); $('#pagefoot').hidden = true;
   const flat = el('button', { textContent: 'Flatten curve', hidden: !p.bend, 'aria-pressed': !!p.bend, onclick() { const on = !draft.bend; draft.bend = on ? ts.found || p.bend : null; this.setAttribute('aria-pressed', on); outline(); } });
   $('#tools').replaceChildren(
     el('button', { textContent: 'Find page', onclick: async () => { const f = await work('find', { blob }); if (!f || !draft) return toast('No clear paper edge found. Drag the corners by hand.'); Object.assign(draft, f, { found: f.bend, moved: true }); flat.hidden = !f.bend; flat.setAttribute('aria-pressed', !!f.bend); place(); } }),
@@ -340,12 +415,12 @@ async function startCrop() {
     el('button', { textContent: 'Apply crop', 'aria-pressed': true, onclick: () => {
       const q = draft.quad, bad = q.some((a, i) => { const b = q[(i + 1) % 4], c = q[(i + 2) % 4]; return (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]) <= 0.002; });
       if (bad) return toast('The corners cross each other. Move them so they surround the page.');
-      const ch = { quad: q, bend: draft.bend, turns: draft.turns, strokes: draft.moved ? [] : p.strokes, found: true }; setTool(''); busy(setPage(p, ch));
+      const ch = { quad: q, bend: draft.bend, turns: draft.turns, strokes: draft.moved ? [] : p.strokes, items: draft.moved ? [] : p.items, found: true }; setTool(''); busy(setPage(p, ch));
     } }));
 }
 /* erase: paint over marks with the paper colour */
 function startErase() {
-  const im = $('#big'), c = $('#work'), p = cur; if (!im.naturalWidth) return;
+  const im = $('#big'), c = $('#work'), p = cur; if (!im.naturalWidth) return; $('#pagefoot').hidden = true;
   const st = $('#stage'), k = Math.min((st.clientWidth - 28) / im.naturalWidth, (st.clientHeight - 8) / im.naturalHeight), w = im.naturalWidth * k, h = im.naturalHeight * k;
   c.width = w; c.height = h; c.style.cssText = `width:${w}px;height:${h}px`; c.hidden = false; const x = c.getContext('2d'); let line = null;
   const turn = ((p.turns % 4) + 4) % 4; // strokes are kept as if the page had not been rotated
@@ -361,7 +436,12 @@ function startErase() {
 
 /* ---------- reading text ---------- */
 let reader = null, readerLangs = '', ocrBusy = false, ocrStop = false, ocrTick = null;
-const plain = p => p.text ? p.text.paras.map(a => a.join('\n')).join('\n\n') : '';
+const parasOf = p => { // words under a cover are left out, typed text is added
+  const its = p.items || [], typed = its.filter(i => i.type === 'text').map(i => i.text.split('\n'));
+  const base = !p.text ? [] : its.some(i => i.type === 'cover') ? Items.visible(p.text.lines, its, p.w, p.h).map(l => [l.words.map(w => w.t).join(' ')]) : p.text.paras;
+  return [...base, ...typed];
+};
+const plain = p => parasOf(p).map(a => a.join('\n')).join('\n\n');
 async function getReader(langs, say) {
   if (reader && readerLangs === langs.join()) return reader;
   if (reader) { await reader.terminate(); reader = null; }
@@ -422,127 +502,101 @@ function showText(ps) {
 /* ---------- saving ---------- */
 const FONT = Uint8Array.from(atob('AAEAAAAKAIAAAwAgT1MvMlbeyJQAAAEoAAAAYGNtYXAACgA0AAABlAAAAB5nbHlmFSJBJAAAAbwAAAAYaGVhZAt48WUAAACsAAAANmhoZWEMAgQDAAAA5AAAACRobXR4BAAAAAAAAYgAAAAMbG9jYQAMAAwAAAG0AAAACG1heHAABQAFAAABCAAAACBuYW1l8usW2gAAAdQAAABLcG9zdAABAAEAAAIgAAAAIAABAAAAAQAAsJJw3F8PPPUEBwgAAAAAAM+a/G4AAAAA1MOn8gAAAAAEAAgAAAAAEAACAAAAAAAAAAEAAAgA//8AAAQAAAAAAAQAAAEAAAAAAAAAAAAAAAAAAAADAAEAAAADAAQAAQAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAwAAAZAABQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAUAAQABAAAAAAAAAAAAAAAAAAAAAAAAAAAAR09PRwBAAAAAAAAB//8AAAABAAGAAAAAAAAAAAAAAAAAAAABAAAAAAAABAAAAAAAAAAAAAACAAEAAAAAABQAAwAAAAAAFAAGAAoAAAAAAAAAAAAAAAAADAAMAAEAAAAABAAIAAADAAAxIREhBAD8AAgAAAAAAwAqAAAAAwAAAAUAFgAAAAEAAAAAAAUACwAWAAMAAQQJAAUAFgAAAFYAZQByAHMAaQBvAG4AIAAxAC4AMFZlcnNpb24gMS4wAAABAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAA'), c => c.charCodeAt(0));
 const cleanName = s => (s.replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim() || 'Scan').slice(0, 120);
-function askExport() {
-  const o = Object.assign({ kind: 'pdf', size: 'fit', quality: 'high', search: false }, prefs.out), set = (k, v) => { o[k] = v; prefs.out = { ...o }; savePrefs(); show(); };
-  const pw = el('input', { type: 'password', className: 'field', placeholder: 'Leave empty for none', autocomplete: 'new-password', 'aria-label': 'PDF password' });
-  const name = el('input', { className: 'field', value: doc.name, 'aria-label': 'File name', maxLength: 120 });
-  const some = picking && picked.size ? chosen() : doc.order.map(i => pages.get(i));
-  const only = f => el('div', { className: 'stack' }, ...f);
-  const pdfPart = only([el('h3', { textContent: 'Paper size' }), chips([['fit', 'Same as page'], ['a4', 'A4'], ['letter', 'Letter'], ['legal', 'Legal']], [o.size], v => set('size', v)), el('h3', { textContent: 'Password' }), pw]);
-  const qual = only([el('h3', { textContent: 'File size' }), chips([['high', 'Best quality'], ['medium', 'Medium'], ['small', 'Small, for sending']], [o.quality], v => set('quality', v))]);
-  const box = el('input', { type: 'checkbox', checked: o.search, onchange() { set('search', this.checked); } }), search = el('label', { className: 'check' }, box, 'Make the text searchable and selectable');
-  const lang = only(langPicker());
-  const show = () => { pdfPart.hidden = search.hidden = o.kind !== 'pdf'; qual.hidden = o.kind === 'docx' || o.kind === 'txt'; lang.hidden = !(o.kind === 'docx' || o.kind === 'txt' || (o.kind === 'pdf' && o.search)) || some.every(p => p.text); };
-  sheet(el('h2', { textContent: `Save ${count(some.length, 'page')}` }), name, chips([['pdf', 'PDF'], ['jpg', 'Photos'], ['docx', 'Word'], ['txt', 'Text']], [o.kind], v => set('kind', v)), search, lang, qual, pdfPart,
-    el('div', { className: 'acts' }, el('button', { className: 'do', textContent: 'Make file', onclick: () => { const nm = name.value.trim(); if (nm && nm !== doc.name && some.length === doc.order.length) { doc.name = nm; saveDoc(doc); $('#docname').value = nm; } build(some, { ...o, password: pw.value, name: cleanName(nm || doc.name) }); } })));
-  show();
-}
-async function build(ps, o) {
-  await ready(ps);
-  if (o.kind === 'docx' || o.kind === 'txt' || (o.kind === 'pdf' && o.search)) { const fresh = ps.filter(p => !p.text); if (fresh.length && !await readAll(fresh, langs())) return; }
-  const label = el('p', { role: 'status', textContent: 'Starting' }), bar = el('progress', { max: ps.length, value: 0 }); let stop = false;
-  sheet(el('h2', { textContent: 'Making your file' }), label, bar).onclose = () => { stop = true; };
-  const tick = n => { bar.value = n; label.textContent = `Page ${n} of ${ps.length}`; if (stop) throw new Error('stopped'); };
-  const LIMIT = { medium: [1900, 0.72], small: [1300, 0.55] }[o.quality];
-  const image = async p => { const blob = await Store.get('blobs', p.id + ':p'); return LIMIT ? work('shrink', { blob, side: LIMIT[0], quality: LIMIT[1] }) : { blob, w: p.w, h: p.h }; };
-  try {
-    let file, ext = o.kind;
-    if (o.kind === 'pdf') file = await Files.pdf({ count: ps.length, title: o.name, size: o.size, password: o.password, font: FONT, onPage: tick, getPage: async i => ({ ...await image(ps[i]), lines: o.search && ps[i].text ? ps[i].text.lines : null }) });
-    else if (o.kind === 'txt') file = new Blob(['\ufeff' + ps.map(plain).join('\n\n')], { type: 'text/plain' });
-    else if (o.kind === 'docx') file = await Files.word(ps.map(p => p.text ? p.text.paras.map(a => a.join(' ')) : []));
-    else if (ps.length === 1) file = (await image(ps[0])).blob;
-    else { ext = 'zip'; const pad = String(ps.length).length; file = await Files.zip(ps.length, async i => { tick(i + 1); return { name: `${o.name} ${String(i + 1).padStart(pad, '0')}.jpg`, data: (await image(ps[i])).blob }; }); }
-    if (!stop) offer(file, `${o.name}.${ext}`);
-  } catch (e) { if (!stop) { $('#sheet').close(); failed(e); } }
-}
-function offer(blob, filename) {
-  const TYPES = { pdf: 'application/pdf', jpg: 'image/jpeg', txt: 'text/plain', zip: 'application/zip', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
-  const f = new File([blob], filename, { type: TYPES[filename.split('.').pop()] }); let can = false; try { can = !!navigator.canShare?.({ files: [f] }); } catch {}
-  sheet(el('h2', { textContent: 'Your file is ready' }), el('p', { textContent: `${filename}, ${size(blob.size)}` }), el('div', { className: 'acts' },
-    el('button', { className: 'do', textContent: 'Save to this device', onclick: () => { const u = URL.createObjectURL(f), a = el('a', { href: u, download: filename }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 120000); toast('Saved. Look in your Downloads.', null, null, 3500); } }),
-    can ? el('button', { textContent: 'Share (WhatsApp, email…)', onclick: async () => { try { await navigator.share({ files: [f], title: filename }); } catch (e) { if (e.name !== 'AbortError') toast('This device could not share the file. Save it, then share it from Downloads.'); } } }) : null,
-    el('button', { textContent: 'Close', onclick: () => $('#sheet').close() })));
-}
-
 /* ---------- disclaimer ---------- */
 const TERMS = [
-  ['Kept only on your device', 'Your photos, scanned pages, the text read from them and the files you make are processed and stored in this browser, on the phone, laptop or desktop you are using. TRIVISTA Scan has no scan server and no accounts. We do not receive, copy, see or keep your scans.'],
+  ['Kept only on your device', 'Your photos, PDFs, scanned pages, the text read from them, your saved signatures and the files you make are processed and stored in this browser, on the phone, laptop or desktop you are using. TRIVISTA Scan has no server for your files and no accounts. We do not receive, copy, see or keep them.'],
   ['No tracking', 'This app has no advertising, no analytics and no cookies. It remembers your settings, such as language and page size, only in this browser.'],
-  ['What does use the internet', 'Your browser downloads the app, the text reader and the language files from GitHub Pages, which hosts this site. Like any web host, GitHub may record visitor details such as your IP address. Your scans are not part of that.'],
-  ['When you share or save', 'If you share a file, it goes to the app or person you choose, and their rules apply. If you save it in a folder that your device backs up, such as to a cloud drive, that backup will hold a copy.'],
-  ['You are responsible for your copies', 'We hold no backup. Scans are lost if you clear this site’s browser data, remove the browser, use a private window, or lose or reset the device. A browser may also clear them when the device is very full. Save important pages as PDF and keep your own copy.'],
-  ['Shared computers', 'Anyone who can use this browser on this device can open your scans. On a shared computer, save your file and then delete the scan here.'],
+  ['What does use the internet', 'Your browser downloads the app, the PDF tools, the text reader and the language files from GitHub Pages, which hosts this site. Like any web host, GitHub may record visitor details such as your IP address. Your files are not part of that.'],
+  ['Signatures', 'A signature that you draw, type or photograph is an electronic signature: a picture on the page. It is not legally certified, and some offices do not accept it. If you keep it for next time, it stays in this browser, and anyone who can open this browser can use it. Use only your own signature and stamps, or those you are allowed to use.'],
+  ['Certificates', 'If you sign with a certificate file, the file and its password are used once on your device and are not stored or sent. Whether that signature is accepted depends on who issued the certificate and on the office that receives it. The signature check here shows whether the file was changed and what the certificate says. It does not prove who the person is or that the issuer is trusted.'],
+  ['Changing documents', 'Replace text covers the old line and prints a new one on top. Change only documents that you have the right to change. If you change a PDF that was digitally signed, the saved copy no longer carries that signature.'],
+  ['When you share, save or back up', 'If you share a file, it goes to the app or person you choose, and their rules apply. A backup is made only when you ask, and is not locked, so keep it safe. If you save in a folder that your device copies to a cloud drive, that cloud will hold a copy.'],
+  ['You are responsible for your copies', 'We hold no backup. Files are lost if you clear this site’s browser data, remove the browser, use a private window, or lose or reset the device. A browser may also clear them when the device is very full. Save important pages as PDF and keep your own copy. We cannot open a PDF if you forget its password.'],
+  ['Shared computers', 'Anyone who can use this browser on this device can open your files. On a shared computer, save your file and then delete it here, with any saved signature.'],
   ['Check the result', 'Automatic crop, finger removal, clean-up and text reading can make mistakes. Compare important pages with the original before you rely on them. The app is free and comes without any guarantee. Scan only what you have the right to copy.']
 ];
 const showTerms = () => sheet(el('h2', { textContent: 'Privacy and disclaimer' }), el('div', { className: 'terms' }, ...TERMS.flatMap(([h, t]) => [el('h3', { textContent: h }), el('p', { textContent: t })])),
   el('div', { className: 'acts' }, el('button', { className: 'do', textContent: 'Close', onclick: () => $('#sheet').close() })));
 
 /* ---------- getting around ---------- */
+let wantTab = '';
 const go = h => { location.hash = h; };
 async function route() {
   const h = location.hash.slice(1), id = h.slice(h.indexOf('-') + 1); let v = 'home';
   if (!$('#toast button')) $('#toast').hidden = true;
   if ($('#sheet').open) $('#sheet').close();
-  if (h === 'camera') v = 'cam';
+  if (h === 'camera') v = 'cam'; if (h === 'settings') v = 'settings';
   else if (h.startsWith('doc-') && await useDoc(id)) v = 'doc';
   else if (h.startsWith('page-')) {
     if (!pages.has(id) || !doc) { const p = await Store.get('pages', id); if (p && docs.some(d => d.id === p.doc)) await useDoc(p.doc); }
     if (pages.has(id) && doc.order.includes(id)) v = 'page';
   }
-  if (v !== 'cam') closeCam();
+  if (v !== 'cam') closeCam(); if (v !== 'page') { Editor.close(); tool = ''; }
   $$('.view').forEach(s => { s.hidden = s.id !== v; }); document.body.style.overflow = v === 'cam' || v === 'page' ? 'hidden' : '';
-  if (v === 'home') { doc = null; cur = null; drawHome(); scrollTo(0, 0); }
+  if (v === 'settings') { doc = null; cur = null; Tools.settings(); scrollTo(0, 0); }
+  if (v === 'home') { doc = null; cur = null; place = h === 'files' ? 'files' : h === 'favourites' ? 'fav' : 'home'; drawHome(); scrollTo(0, 0); }
+  $('#mainnav').hidden = v !== 'home' && v !== 'settings'; $$('#mainnav [data-at]').forEach(b => b.setAttribute('aria-pressed', b.dataset.at === (v === 'settings' ? 'set' : place)));
   if (v === 'doc') { cur = null; drawDoc(); }
   if (v === 'cam') openCam();
-  if (v === 'page') { cur = pages.get(id); setTool(''); showBig(); }
+  if (v === 'page') { Editor.close(); tool = ''; cur = pages.get(id); setTab(wantTab || tab || 'edit'); wantTab = ''; if (tool !== 'edit') showBig(); }
 }
 const leave = to => { if (history.length > 1 && history.state !== 'root') history.back(); else location.replace('#' + to); };
 const step = n => { const i = doc.order.indexOf(cur.id) + n; if (doc.order[i]) location.replace('#page-' + doc.order[i]); };
-async function takeFiles(list, m = 'page') {
-  const imgs = [...list].filter(f => !f.type || f.type.startsWith('image/')); if (!imgs.length) return;
-  if (!doc) { const d = await newDoc(); await useDoc(d.id); }
-  const d = doc; if (location.hash !== '#doc-' + d.id) go('doc-' + d.id);
-  navigator.storage?.persist?.(); await addPhotos(imgs, { mode: m, d });
+async function takeFiles(list, m = 'page', name) {
+  const isPDF = f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name || ''), fs = [...list].filter(f => isPDF(f) || !f.type || f.type.startsWith('image/')); if (!fs.length) { if (list.length) toast('Choose photos or PDF files.'); return; }
+  const one = fs.length === 1 && isPDF(fs[0]) && fs[0].name.replace(/\.pdf$/i, '');
+  if (!doc) { const d = await newDoc(name || one); await useDoc(d.id); }
+  const d = doc; if (location.hash !== '#doc-' + d.id) go('doc-' + d.id); navigator.storage?.persist?.();
+  for (let i = 0; i < fs.length;) { if (isPDF(fs[i])) { await addPDF(fs[i++], d).catch(failed); continue; } const g = []; while (i < fs.length && !isPDF(fs[i])) g.push(fs[i++]); await addPhotos(g, { mode: m, d }); }
+  if (!d.order.length) { docs = docs.filter(x => x !== d); await Store.del('docs', d.id); if (doc === d) go(''); }
+  return d;
 }
 const acts = {
   privacy: showTerms,
-  home: () => go(''), scan: () => { navigator.storage?.persist?.(); go('camera'); }, import: () => $('#files').click(),
+  home: () => go(''), files: () => go('files'), fav: () => go('favourites'), settings: () => go('settings'), add: () => sheet(el('h2', { textContent: 'Add pages' }), el('div', { className: 'acts' }, el('button', { className: 'do', textContent: 'Scan with camera', onclick: () => { $('#sheet').close(); go('camera'); } }), el('button', { textContent: 'Photos or PDF files', onclick: () => { $('#sheet').close(); $('#files').click(); } }))),
+  'd-edit': () => openTab('edit'), 'd-sign': () => openTab('sign'), 'd-more': () => Tools.more(), 'p-save': () => need(1) && Tools.save(chosen()), scan: () => { navigator.storage?.persist?.(); go('camera'); }, import: () => $('#files').click(),
   sample: async () => takeFiles([new File([await (await fetch('sample.jpg')).blob()], 'sample.jpg', { type: 'image/jpeg' })]),
   pick: () => { picking = !picking; moving = false; picked.clear(); drawDoc(); },
-  ocr: () => { const ps = doc.order.map(i => pages.get(i)); askOCR(ps, () => showText(ps)); }, export: askExport,
+  ocr: () => { const ps = doc.order.map(i => pages.get(i)); askOCR(ps, () => showText(ps)); }, export: () => Tools.save(cur && !$('#page').hidden ? doc.order.map(i => pages.get(i)) : null),
   'p-all': () => { const all = picked.size === doc.order.length; picked = new Set(all ? [] : doc.order); drawDoc(); },
   'p-move': () => { if (!need(1)) return; if (picked.size === doc.order.length) return toast('All pages are selected, so there is nowhere to move them.'); moving = true; info(); scrollTo({ top: 0 }); toast('Tap a page to put them before it', 'To the end', async () => { if (!moving) return; moving = false; doc.order = [...doc.order.filter(i => !picked.has(i)), ...doc.order.filter(i => picked.has(i))]; await saveDoc(doc); drawDoc(); }, 30000); },
-  'p-turn': () => need(1) && chosen().forEach(p => setPage(p, { turns: p.turns + 1 })),
-  'p-look': () => need(1) && sheet(el('h2', { textContent: 'Look for ' + count(picked.size, 'page') }), chips(LOOKS, [], v => { chosen().forEach(p => setPage(p, { filter: v })); $('#sheet').close(); })),
+  'p-turn': () => need(1) && chosen().forEach(turnPage),
+  'p-look': () => need(1) && sheet(el('h2', { textContent: 'Look for ' + count(picked.size, 'page') }), chips(LOOKS, [], v => { const ps = chosen().filter(p => !p.src); ps.forEach(p => setPage(p, { filter: v })); $('#sheet').close(); if (!ps.length) toast('Looks work on scanned pages and photos.'); })),
   'p-split': () => need(1) && splitPages(chosen()),
   'p-join': () => { if (picked.size < 2 || picked.size > 4) return toast('Select 2 to 4 pages, such as the front and back of a card.'); joinPages(chosen()).catch(failed); },
   'p-delete': () => { if (!need(1)) return; const ids = [...picked]; picked.clear(); picking = false; remove(ids); },
   camclose: () => { if (doc && doc.order.length + taken.length) location.replace('#doc-' + doc.id); else leave(''); },
   auto: () => setAuto(!auto), shoot, torch: () => { const t = stream?.getVideoTracks()[0], b = $('#torch'), on = b.ariaPressed !== 'true'; t?.applyConstraints({ advanced: [{ torch: on }] }).then(() => { b.ariaPressed = on; }).catch(() => toast('The light is not available.')); },
   pageback: () => location.replace('#doc-' + doc.id), prev: () => step(-1), next: () => step(1),
-  't-crop': () => setTool('crop'), 't-look': () => setTool('look'), 't-erase': () => setTool('erase'),
-  't-turn': () => { setTool(''); busy(setPage(cur, { turns: cur.turns + 1 })); },
+  't-edit': () => setTab('edit'), 't-sign': () => setTab('sign'), 't-adjust': () => setTab('adjust'), 't-more': () => setTab('more'),
   't-text': () => { const p = cur; p.text ? showText([p]) : askOCR([p], () => showText([p])); },
   't-delete': () => { const p = cur; location.replace('#doc-' + doc.id); remove([p.id]); }
 };
-document.addEventListener('click', e => { const b = e.target.closest('[data-do],[data-mode]'); if (!b) return; if (b.dataset.mode) return setMode(b.dataset.mode); Promise.resolve().then(acts[b.dataset.do]).catch(failed); });
+const openTab = t => { if (!doc.order.length) return; wantTab = t; go('page-' + (picking && picked.size ? doc.order.find(i => picked.has(i)) : doc.order[0])); };
+document.addEventListener('click', e => { const b = e.target.closest('[data-do],[data-mode],[data-tool]'); if (!b) return; if (b.dataset.mode) return setMode(b.dataset.mode); if (b.dataset.tool) return Promise.resolve(Tools.start(b.dataset.tool)).catch(failed); Promise.resolve().then(acts[b.dataset.do]).catch(failed); });
 $('#files').onchange = e => { const l = [...e.target.files]; e.target.value = ''; takeFiles(l).catch(failed); };
 $('#snap').onchange = e => { const l = [...e.target.files]; e.target.value = ''; takeFiles(l, mode).catch(failed); };
 $('#docname').onchange = e => { doc.name = e.target.value.trim() || doc.name; e.target.value = doc.name; saveDoc(doc); };
 $('#docname').onkeydown = e => { if (e.key === 'Enter') e.target.blur(); };
 let findTimer; $('#find').oninput = () => { clearTimeout(findTimer); findTimer = setTimeout(drawHome, 200); };
 addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); takeFiles(e.dataTransfer.files).catch(failed); });
-addEventListener('keydown', e => { if ($('#page').hidden || tool || $('#sheet').open) return; if (e.key === 'ArrowLeft') step(-1); if (e.key === 'ArrowRight') step(1); });
+addEventListener('keydown', e => { if ($('#page').hidden || tool || $('#sheet').open) return; if (e.target.closest('input,textarea')) return; if (e.key === 'ArrowLeft') step(-1); if (e.key === 'ArrowRight') step(1); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && location.hash === '#camera' && stream && stream.getVideoTracks()[0].readyState === 'ended') { closeCam(); openCam(); } });
 addEventListener('hashchange', () => route().catch(failed));
 
+window.App = { $, $$, el, sheet, toast, chips, size, count, clamp, uid, prefs, savePrefs, Store, queue, work, failed, info, ask, savePage, saveDoc, face, flat, plain, parasOf, ready, readAll, langPicker, langs, askOCR, showText, cleanName, FONT, newDoc, useDoc, takeFiles, copyInto, drawHome, drawDoc, docMenu, showTerms, go, render, chosen, showBig, folders,
+  get doc() { return doc; }, get docs() { return docs; }, set docs(v) { docs = v; }, get pages() { return pages; }, get cur() { return cur; }, get picking() { return picking && picked.size > 0; }, openTab, LANGS, getReader, idle: () => chain,
+  ranges(text, n) { const out = []; for (const t of text.split(/[,;]+/).map(x => x.trim()).filter(Boolean)) { const m = t.match(/^(\d+)(?:\s*[-–]\s*(\d+))?$/); if (!m) return null; const a = +m[1], b = +(m[2] || m[1]); if (a < 1 || b < a || b > n) return null; out.push([...Array(b - a + 1)].map((_, i) => a + i)); } return out.length ? out : null; } };
+
 (async () => {
+  Tools.theme();
   try { await Store.open(); } catch { $('#empty').hidden = false; return toast('This browser is not letting the site keep scans. Turn off private browsing and open it again.', null, null, 60000); }
   docs = await Store.all('docs');
   if (location.hash === '#camera') history.replaceState(null, '', '#');
   await route();
   // clear out anything left from deleted pages
   const live = new Set(docs.flatMap(d => d.order)); for (const k of await Store.keys('pages')) if (!live.has(k)) await Store.dropPage(k);
+  const used = new Set((await Store.all('pages')).map(p => p.src?.id).filter(Boolean)); for (const k of await Store.keys('blobs')) if (String(k).startsWith('pdf:') && !used.has(String(k).slice(4))) await Store.del('blobs', k);
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
 }

@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <!-- Lets this page connect only to its own address, not to any other site -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' blob: data:; worker-src 'self' blob:; form-action 'none'; base-uri 'self'; object-src 'none'">
-<title>TRIVISTA Scan: free document scanner</title>
-<meta name="description" content="Scan papers, books and ID cards with your phone camera. Automatic crop, straightening, finger removal, text reading in Indian languages and searchable PDF. Free, with no page limit, and your scans stay on your own phone or computer.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' blob: data:; worker-src 'self' blob:; font-src 'self' data: blob:; form-action 'none'; base-uri 'self'; object-src 'none'">
+<title>TRIVISTA Scan: free document scanner and PDF editor</title>
+<meta name="description" content="Scan papers, books and ID cards with your phone camera, then edit, sign, merge, split and compress PDFs. Reads text in Indian languages. Free, with no page limit and no account, and your files stay on your own phone or computer.">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#ffb600">
+<meta name="theme-color" content="#ffcc00">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-192.png">
@@ -16,44 +16,59 @@
 </head>
 <body>
 
-<section id="home" class="view">
+<section id="home" class="view" data-place="home">
   <header class="hero">
     <div class="wrap">
-      <h1>TRIVISTA Scan</h1>
-      <p>Free, with no page limit. Your scans stay on your device.</p>
-      <svg class="fan" viewBox="0 0 360 150" role="img" aria-label="A crooked sheet becomes a straight, clean page">
+      <h1><img src="logo.svg" alt="TRIVISTA Scan" width="708" height="172"></h1>
+      <p class="onlyhome">Free document scanner. No page limit, no account.</p>
+      <svg class="fan onlyhome" viewBox="0 0 360 150" role="img" aria-label="A crooked sheet becomes a straight, clean page">
         <g class="s1"><path d="M22 40 108 18 128 128 34 142Z"/><path class="ln" d="M38 54 100 40M41 70 104 57M44 86 107 74M46 102 90 94"/><path class="thumb" d="M4 116c14-16 34-20 42-10s-2 24-20 34H4Z"/></g>
         <g class="s2"><path d="M138 24 222 24 222 140 138 140Z"/><path class="ln" d="M152 44H208M152 60H208M152 76H208M152 92H190"/><path class="cut" d="M132 34V18H148M212 18H228V34M228 130V146H212M148 146H132V130"/></g>
         <g class="s3"><path d="M250 16 340 16 340 140 250 140Z"/><path class="ln" d="M264 36H326M264 54H326M264 72H326M264 90H326M264 108H300"/></g>
       </svg>
-      <div class="go">
+      <div class="go onlyhome">
         <button class="main" data-do="scan"><svg><use href="#i-cam"/></svg>Scan with camera</button>
-        <button class="second" data-do="import"><svg><use href="#i-pic"/></svg>Choose photos</button>
+        <button class="second" data-do="import"><svg><use href="#i-pic"/></svg>Open photos or PDF</button>
       </div>
     </div>
   </header>
   <main class="wrap">
+    <section class="onlyhome" aria-label="PDF tools"><div id="grid">
+      <button data-tool="edit"><svg><use href="#i-pen"/></svg>Edit PDF</button>
+      <button data-tool="sign"><svg><use href="#i-sign"/></svg>Sign PDF</button>
+      <button data-tool="merge"><svg><use href="#i-merge"/></svg>Merge</button>
+      <button data-tool="split"><svg><use href="#i-split"/></svg>Split</button>
+      <button data-tool="compress"><svg><use href="#i-small"/></svg>Compress</button>
+      <button data-tool="topdf"><svg><use href="#i-pic"/></svg>Photos to PDF</button>
+      <button data-tool="tophotos"><svg><use href="#i-photos"/></svg>PDF to photos</button>
+      <button data-tool="ocr"><svg><use href="#i-text"/></svg>Read text</button>
+      <button data-tool="water"><svg><use href="#i-water"/></svg>Watermark</button>
+      <button data-tool="numbers"><svg><use href="#i-num"/></svg>Page numbers</button>
+      <button data-tool="lock"><svg><use href="#i-lock"/></svg>Password</button>
+      <button data-tool="check"><svg><use href="#i-check"/></svg>Check signature</button>
+    </div></section>
     <div class="bar" id="homebar" hidden>
-      <h2>Your scans</h2>
+      <h2 id="listname">Your scans</h2>
       <input type="search" id="find" placeholder="Search names and text" aria-label="Search names and text">
     </div>
+    <div class="chips" id="folders" hidden></div>
     <ul id="docs"></ul>
     <div id="empty" hidden>
       <h2>Start with one page</h2>
-      <p>Point the camera at a paper. The page is found, cut out, straightened and cleaned for you.</p>
+      <p>Point the camera at a paper. The page is found, cut out, straightened and cleaned for you. Or open a PDF to edit and sign it.</p>
       <button class="plain" data-do="sample">Try it on a sample photo</button>
     </div>
     <p class="note" id="space"></p>
-    <section id="promise" aria-labelledby="promise-h">
+    <section id="promise" class="onlyhome" aria-labelledby="promise-h">
       <svg viewBox="0 0 24 24"><path d="M5 11h14v10H5zM8 11V7.5a4 4 0 0 1 8 0V11M12 15v2.5"/></svg>
       <div>
-        <h2 id="promise-h">Your scans stay on your device</h2>
-        <p>Photos, pages, text and PDFs are made and kept only on this phone or computer. We do not upload, copy or keep them on any server.</p>
-        <p><strong>You keep the only copy.</strong> If you clear this site’s data in your browser, your scans are deleted and we cannot get them back. Save important ones as PDF.</p>
+        <h2 id="promise-h">Your files stay on your device</h2>
+        <p>Photos, PDFs, text and signatures are made and kept only on this phone or computer. We do not upload, copy or keep them on any server.</p>
+        <p><strong>You keep the only copy.</strong> If you clear this site’s data in your browser, your files are deleted and we cannot get them back. Save important ones as PDF, or make a backup in Settings.</p>
         <button class="plain" data-do="privacy">Read the full disclaimer</button>
       </div>
     </section>
-    <p class="note"><a href="https://github.com/triumphgcsp/TRIVISTAscan">Source code</a></p>
+    <p class="note onlyhome brand">A product of TRIUMPH<br><small>Credits: SSTECH</small></p>
   </main>
 </section>
 
@@ -65,14 +80,18 @@
   </header>
   <p id="docinfo" class="wrap note" role="status"></p>
   <ol id="pages" class="wrap"></ol>
-  <nav class="bottom" id="docnav">
-    <button data-do="scan"><svg><use href="#i-cam"/></svg>Scan</button>
-    <button data-do="import"><svg><use href="#i-pic"/></svg>Photos</button>
-    <button data-do="ocr"><svg><use href="#i-text"/></svg>Read text</button>
-    <button class="hot" data-do="export"><svg><use href="#i-save"/></svg>Save PDF</button>
-  </nav>
+  <div class="foot" id="docfoot">
+    <nav id="docnav">
+      <button data-do="add"><svg><use href="#i-plus"/></svg>Add</button>
+      <button data-do="d-edit" data-need><svg><use href="#i-pen"/></svg>Edit</button>
+      <button data-do="d-sign" data-need><svg><use href="#i-sign"/></svg>Sign</button>
+      <button data-do="d-more"><svg><use href="#i-dots"/></svg>More</button>
+    </nav>
+    <button class="savebtn" data-do="export" data-need><svg><use href="#i-save"/></svg>Save as PDF</button>
+  </div>
   <nav class="bottom many" id="picknav" hidden>
     <button data-do="p-all">All</button>
+    <button data-do="p-save">Save</button>
     <button data-do="p-move">Move</button>
     <button data-do="p-turn">Rotate</button>
     <button data-do="p-look">Look</button>
@@ -81,6 +100,19 @@
     <button data-do="p-delete" class="warn">Delete</button>
   </nav>
 </section>
+
+<section id="settings" class="view" hidden>
+  <header class="hero"><div class="wrap"><h1>Settings</h1></div></header>
+  <main class="wrap" id="setlist"></main>
+</section>
+
+<nav id="mainnav" hidden aria-label="Main">
+  <button data-do="home" data-at="home"><svg><use href="#i-home"/></svg>Home</button>
+  <button data-do="files" data-at="files"><svg><use href="#i-folder"/></svg>Files</button>
+  <button class="round" data-do="scan"><i><svg><use href="#i-cam"/></svg></i>Scan</button>
+  <button data-do="fav" data-at="fav"><svg><use href="#i-star"/></svg>Favourites</button>
+  <button data-do="settings" data-at="set"><svg><use href="#i-gear"/></svg>Settings</button>
+</nav>
 
 <section id="cam" class="view dark" hidden>
   <div class="finder">
@@ -116,25 +148,43 @@
     <button class="ic" data-do="prev" aria-label="Previous page"><svg><use href="#i-left"/></svg></button>
     <button class="ic" data-do="next" aria-label="Next page"><svg><use href="#i-right"/></svg></button>
   </header>
-  <div id="stage"><img id="big" alt="Scanned page"><canvas id="work" hidden></canvas><div id="corners" hidden></div><canvas id="lens" width="120" height="120" hidden></canvas><p id="busy" role="status" hidden>Working…</p></div>
+  <div id="stage"><img id="big" alt="Scanned page"><canvas id="work" tabindex="0" aria-label="Page being edited" hidden></canvas><div id="corners" hidden></div><canvas id="lens" width="120" height="120" hidden></canvas><p id="busy" role="status" hidden>Working…</p></div>
   <div id="tools"></div>
-  <nav class="bottom" id="pagenav">
-    <button data-do="t-crop"><svg><use href="#i-crop"/></svg>Crop</button>
-    <button data-do="t-look"><svg><use href="#i-look"/></svg>Look</button>
-    <button data-do="t-turn"><svg><use href="#i-turn"/></svg>Rotate</button>
-    <button data-do="t-erase"><svg><use href="#i-erase"/></svg>Erase</button>
-    <button data-do="t-text"><svg><use href="#i-text"/></svg>Text</button>
-    <button data-do="t-delete"><svg><use href="#i-bin"/></svg>Delete</button>
-  </nav>
+  <div class="foot" id="pagefoot">
+    <nav id="pagenav">
+      <button data-do="t-edit"><svg><use href="#i-pen"/></svg>Edit</button>
+      <button data-do="t-sign"><svg><use href="#i-sign"/></svg>Sign</button>
+      <button data-do="t-adjust"><svg><use href="#i-crop"/></svg>Adjust</button>
+      <button data-do="pageback"><svg><use href="#i-photos"/></svg>Pages</button>
+      <button data-do="t-more"><svg><use href="#i-dots"/></svg>More</button>
+    </nav>
+    <button class="savebtn" data-do="export"><svg><use href="#i-save"/></svg>Save as PDF</button>
+  </div>
 </section>
 
 <dialog id="sheet"></dialog>
 <div id="toast" role="status" hidden></div>
-<input type="file" id="files" accept="image/*" multiple hidden>
+<input type="file" id="files" accept="image/*,application/pdf,.pdf" multiple hidden>
 <input type="file" id="snap" accept="image/*" capture="environment" hidden>
 
 <svg hidden>
   <symbol id="i-cam" viewBox="0 0 24 24"><path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.6"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="m4 20 1-5L16 4l4 4L9 19zM13 7l4 4"/></symbol>
+  <symbol id="i-sign" viewBox="0 0 24 24"><path d="M3 17c4-9 7-12 8-9s-5 9-2 9 4-5 6-5-1 4 1 4 2-1 4-1M3 21h18"/></symbol>
+  <symbol id="i-merge" viewBox="0 0 24 24"><path d="M4 3h7v8H4zM4 13h7v8H4zM14 12h6M17 9v6"/></symbol>
+  <symbol id="i-split" viewBox="0 0 24 24"><path d="M5 3h14v7H5zM5 14h14v7H5zM2 12h3M8 12h3M14 12h3M20 12h2"/></symbol>
+  <symbol id="i-small" viewBox="0 0 24 24"><path d="M9 3v6H3M15 21v-6h6M9 9 3 3M15 15l6 6M15 3v6h6M9 21v-6H3M15 9l6-6M9 15l-6 6"/></symbol>
+  <symbol id="i-photos" viewBox="0 0 24 24"><path d="M7 7h14v14H7zM3 17V3h14M7 18l5-5 4 4 2-2 3 3"/></symbol>
+  <symbol id="i-water" viewBox="0 0 24 24"><path d="M12 3c4 5 6 8 6 11a6 6 0 0 1-12 0c0-3 2-6 6-11zM9 15a3 3 0 0 0 3 3"/></symbol>
+  <symbol id="i-num" viewBox="0 0 24 24"><path d="M5 3h14v18H5zM10.5 10l2-1.5V16M10 16h5"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><path d="M5 11h14v10H5zM8 11V7.5a4 4 0 0 1 8 0V11M12 15v2.5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M12 2.5 20 6v6c0 5-3.5 8-8 9.5C7.500 20 4 17 4 12V6zM8.500 12l2.500 2.500 4.500-5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></symbol>
+  <symbol id="i-dots" viewBox="0 0 24 24"><path d="M12 5v.01M12 12v.01M12 19v.01" stroke-width="3.200"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 11 9-8 9 8M6 9v12h12V9M10 21v-6h4v6"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 5h6l2 3h10v12H3z"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.700 5.800 6.300.8-4.600 4.400 1.200 6.300L12 17.200 6.400 20.300 7.600 14 3 9.600l6.300-.8z"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.200"/><path d="M12 2.500v3M12 18.500v3M2.500 12h3M18.500 12h3M5.300 5.300l2.100 2.100M16.600 16.600l2.100 2.100M5.300 18.700l2.100-2.100M16.600 7.400l2.100-2.100"/></symbol>
   <symbol id="i-pic" viewBox="0 0 24 24"><path d="M3 5h18v14H3zM3 16l5-5 4 4 3-3 6 5"/><circle cx="15.5" cy="9" r="1.4"/></symbol>
   <symbol id="i-text" viewBox="0 0 24 24"><path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M8 9h8M12 9v7"/></symbol>
   <symbol id="i-save" viewBox="0 0 24 24"><path d="M12 3v11M7.5 10 12 14.5 16.5 10M4 17v4h16v-4"/></symbol>
@@ -152,6 +202,10 @@
 
 <script src="js/files.js"></script>
 <script src="js/store.js"></script>
+<script src="js/items.js"></script>
+<script src="js/edit.js"></script>
+<script src="js/pdf.js"></script>
+<script src="js/tools.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

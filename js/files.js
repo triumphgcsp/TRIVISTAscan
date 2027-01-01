@@ -44,6 +44,28 @@ const Files = (() => {
   }
 
   /* ---------- PDF ---------- */
+  /* splits a see-through picture into colour and transparency */
+  function layers({ rgba, w, h }) {
+    const rgb = new Uint8Array(w * h * 3), a = new Uint8Array(w * h);
+    for (let i = 0, j = 0, k = 0; k < a.length; i += 4, j += 3, k++) { rgb[j] = rgba[i]; rgb[j + 1] = rgba[i + 1]; rgb[j + 2] = rgba[i + 2]; a[k] = rgba[i + 3]; }
+    return [rgb, a];
+  }
+  const num = v => +v.toFixed(5);
+  /* unseen words over the picture, so that the page can be searched and copied */
+  function textOps(lines, iw, ih, ox, oy, f = v => v.toFixed(2)) {
+    if (!lines || !lines.length) return '';
+    let text = 'BT\n3 Tr\n';
+    for (const l of lines) {
+      const size = Math.max(2, (l.y1 - l.y0) * ih * 0.8), y = oy + (1 - l.y1 + (l.y1 - l.y0) * 0.2) * ih;
+      l.words.forEach((w, j) => {
+        const next = l.words[j + 1], s = next ? w.t + ' ' : w.t, end = next && next.x0 > w.x0 ? next.x0 : w.x1, width = Math.max(1, (end - w.x0) * iw);
+        text += `/TvT ${f(size)} Tf ${f(100 * width / (s.length * 0.5 * size))} Tz 1 0 0 1 ${f(ox + w.x0 * iw)} ${f(y)} Tm <${utf16(s)}> Tj\n`;
+      });
+    }
+    return text + 'ET\n';
+  }
+  const CMAP = '/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo\n<< /Registry (Adobe)\n/Ordering (UCS)\n/Supplement 0\n>> def\n/CMapName /Adobe-Identify-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n1 beginbfrange\n<0000> <FFFF> <0000>\nendbfrange\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n';
+  const gidMap = () => { const map = new Uint8Array(131072); for (let i = 1; i < map.length; i += 2) map[i] = 1; return map; };
   const SHEETS = { a4: [595.28, 841.89], letter: [612, 792], legal: [612, 1008] };
   /* pages: count; getPage(i) -> {blob (JPEG), w, h, lines}; words sit, unseen, over the picture */
   async function pdf({ count, getPage, title, size, password, font, onPage }) {
@@ -63,15 +85,14 @@ const Files = (() => {
     obj(1, '<</Type/Catalog/Pages 2 0 R>>');
     obj(3, '<</Type/Font/Subtype/Type0/BaseFont/GlyphLessFont/Encoding/Identity-H/DescendantFonts[4 0 R]/ToUnicode 6 0 R>>');
     obj(4, '<</Type/Font/Subtype/CIDFontType2/BaseFont/GlyphLessFont/CIDToGIDMap 5 0 R/DW 500/FontDescriptor 7 0 R/CIDSystemInfo<</Ordering ' + await str(hex(bytes('Identity'))) + '/Registry ' + await str(hex(bytes('Adobe'))) + '/Supplement 0>>>>');
-    const map = new Uint8Array(131072); for (let i = 1; i < map.length; i += 2) map[i] = 1;
-    await stream(5, '', map, true);
-    await stream(6, '', bytes('/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo\n<< /Registry (Adobe)\n/Ordering (UCS)\n/Supplement 0\n>> def\n/CMapName /Adobe-Identify-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n1 beginbfrange\n<0000> <FFFF> <0000>\nendbfrange\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n'), true);
+    await stream(5, '', gidMap(), true);
+    await stream(6, '', bytes(CMAP), true);
     obj(7, '<</Type/FontDescriptor/FontName/GlyphLessFont/Ascent 1000/Descent -1/CapHeight 1000/Flags 5/FontBBox[0 0 500 1000]/ItalicAngle 0/StemV 80/FontFile2 8 0 R>>');
     await stream(8, `/Length1 ${font.length}`, font, true);
     const now = new Date(), two = v => String(v).padStart(2, '0');
     const when = `D:${now.getFullYear()}${two(now.getMonth() + 1)}${two(now.getDate())}${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`;
     obj(9, `<</Title ${await str('feff' + utf16(title))}/Creator ${await str(hex(bytes('TRIVISTA Scan')))}/CreationDate ${await str(hex(bytes(when)))}>>`);
-    let n = 10; const kids = [];
+    let n = 10; const kids = [], seen = new Map();
     for (let i = 0; i < count; i++) {
       const p = await getPage(i); if (!p) continue;
       const A = SHEETS[size]; let PW, PH, k, ox = 0, oy = 0;
@@ -79,22 +100,23 @@ const Files = (() => {
       else { k = 841.89 / Math.max(p.w, p.h); PW = p.w * k; PH = p.h * k; }
       const iw = p.w * k, ih = p.h * k, f = v => v.toFixed(2);
       let text = `q ${f(iw)} 0 0 ${f(ih)} ${f(ox)} ${f(oy)} cm /Im0 Do Q\n`;
-      if (p.lines && p.lines.length) {
-        text += 'BT\n3 Tr\n';
-        for (const l of p.lines) {
-          const size = Math.max(2, (l.y1 - l.y0) * ih * 0.8), y = oy + (1 - l.y1 + (l.y1 - l.y0) * 0.2) * ih;
-          l.words.forEach((w, j) => {
-            const next = l.words[j + 1], s = next ? w.t + ' ' : w.t;
-            const end = next && next.x0 > w.x0 ? next.x0 : w.x1, width = Math.max(1, (end - w.x0) * iw);
-            text += `/F1 ${f(size)} Tf ${f(100 * width / (s.length * 0.5 * size))} Tz 1 0 0 1 ${f(ox + w.x0 * iw)} ${f(y)} Tm <${utf16(s)}> Tj\n`;
-          });
+      // things placed on the page; one that repeats, such as a watermark, is written once
+      let xo = '';
+      for (const [q, o] of (p.over || []).entries()) {
+        const pic = await o.picture(PW, PH); let ref = seen.get(o.key);
+        if (!ref) {
+          ref = n++; seen.set(o.key, ref); const base = `/Type/XObject/Subtype/Image/Width ${pic.w}/Height ${pic.h}/BitsPerComponent 8`;
+          if (pic.jpeg) await stream(ref, base + '/ColorSpace/DeviceRGB/Filter/DCTDecode', pic.jpeg);
+          else { const [rgb, a] = layers(pic), sm = n++; await stream(sm, base + '/ColorSpace/DeviceGray', a, true); await stream(ref, base + `/ColorSpace/DeviceRGB/SMask ${sm} 0 R`, rgb, true); }
         }
-        text += 'ET\n';
+        xo += `/O${q} ${ref} 0 R`; text += `q ${o.multiply ? '/TvM gs ' : ''}${o.place(pic, iw, ih, ox, oy).map(num).join(' ')} cm /O${q} Do Q\n`;
       }
+      text += textOps(p.lines, iw, ih, ox, oy);
       const [pg, ct, im] = [n++, n++, n++]; kids.push(pg);
-      obj(pg, `<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${f(PW)} ${f(PH)}]/Contents ${ct} 0 R/Resources<</XObject<</Im0 ${im} 0 R>>/Font<</F1 3 0 R>>>>>>`);
+      obj(pg, `<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${f(PW)} ${f(PH)}]/Contents ${ct} 0 R/Resources<</XObject<</Im0 ${im} 0 R${xo}>>/ExtGState<</TvM<</BM/Multiply>>>>/Font<</TvT 3 0 R>>>>>>`);
       await stream(ct, '', bytes(text), true);
-      await stream(im, `/Type/XObject/Subtype/Image/Width ${p.w}/Height ${p.h}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode`, p.blob);
+      if (p.bits) await stream(im, `/Type/XObject/Subtype/Image/Width ${p.iw}/Height ${p.ih}/ColorSpace/DeviceGray/BitsPerComponent 1/Filter/FlateDecode/DecodeParms<</Predictor 15/Colors 1/BitsPerComponent 1/Columns ${p.iw}>>`, p.bits);
+      else await stream(im, `/Type/XObject/Subtype/Image/Width ${p.iw || p.w}/Height ${p.ih || p.h}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode`, p.blob);
       onPage && onPage(i + 1);
     }
     obj(2, `<</Type/Pages/Count ${kids.length}/Kids[${kids.map(k => k + ' 0 R').join(' ')}]>>`);
@@ -138,5 +160,12 @@ const Files = (() => {
       ['word/document.xml', H + `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr></w:body></w:document>`]];
     return zip(3, i => ({ name: f[i][0], data: f[i][1] }), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
   }
-  return { pdf, zip, word };
+  /* reads back a ZIP written by this app */
+  async function unzip(blob) {
+    const tail = new DataView(await blob.slice(Math.max(0, blob.size - 22)).arrayBuffer()); if (tail.byteLength < 22 || tail.getUint32(0, true) !== 0x06054b50) throw new Error('this is not a TRIVISTA Scan backup file');
+    const size = tail.getUint32(12, true), at = tail.getUint32(16, true), d = new DataView(await blob.slice(at, at + size).arrayBuffer()), out = new Map(), dec = new TextDecoder();
+    for (let i = 0; i < size;) { if (d.getUint32(i, true) !== 0x02014b50) throw new Error('the backup file is damaged'); const len = d.getUint32(i + 20, true), nl = d.getUint16(i + 28, true), x = d.getUint16(i + 30, true), c = d.getUint16(i + 32, true), off = d.getUint32(i + 42, true); if (d.getUint16(i + 10, true)) throw new Error('this is not a TRIVISTA Scan backup file'); const name = dec.decode(new Uint8Array(d.buffer, i + 46, nl)); out.set(name, blob.slice(off + 30 + nl, off + 30 + nl + len)); i += 46 + nl + x + c; }
+    return out;
+  }
+  return { pdf, zip, unzip, word, lock, deflate, layers, textOps, hex, utf16, bytes, CMAP, gidMap };
 })();

@@ -1,6 +1,8 @@
 # TRIVISTA Scan
 
-A free document scanner that runs in the phone's browser. No account and no page limit. Every photo is processed and kept on your own phone or computer.
+A free document scanner, PDF editor and signing app that runs in the browser. No account and no page limit. Every file is processed and kept on your own phone or computer.
+
+A product of TRIUMPH. Credits: SSTECH.
 
 **Open it: https://triumphgcsp.github.io/TRIVISTAscan/**
 
@@ -10,21 +12,32 @@ A free document scanner that runs in the phone's browser. No account and no page
 - Book mode splits an open book into two pages; ID card mode; whiteboard mode
 - Adjust corners, change the look, rotate, erase marks, move, delete
 - Reads text in English, Tamil, Hindi, Telugu, Kannada, Malayalam, Marathi, Bengali, Gujarati and Punjabi
-- Saves searchable PDF (optional password), JPG, Word or plain text
+- Opens PDF files and keeps their pages sharp
+- Edit: add text, replace a line, highlight, underline, strike out, draw, shapes, cover, pictures and logos, stamps, dates
+- Sign: draw, type or photograph a signature, keep it on the device, place it on one or many pages
+- Sign with a certificate file (.p12 or .pfx), and check certificate signatures in a PDF
+- Merge, split, compress, photos to PDF, PDF to photos, page numbers, optional watermark (off unless the user adds one), AES-256 password
+- Folders, favourites, search, dark mode, and a backup file the user keeps
+- Saves searchable PDF, JPG, Word or plain text
 
 ## Privacy and disclaimer
 
 - Photos, pages, text and files are processed and stored only in the browser on the user's own device. They are not uploaded, copied or kept on any server.
 - No advertising, analytics or cookies.
-- The app itself is downloaded from GitHub Pages. Like any web host, GitHub may record visitor details such as IP addresses. Scans are not part of that.
-- There is no backup. Clearing the site's browser data deletes the scans, and they cannot be recovered. Users are responsible for saving their own copies.
+- The app itself is downloaded from GitHub Pages. Like any web host, GitHub may record visitor details such as IP addresses. Files are not part of that.
+- Saved signatures stay in the browser. A certificate file and its password are used once and are not stored.
+- There is no automatic backup. Clearing the site's browser data deletes the scans, and they cannot be recovered. Users are responsible for saving their own copies.
 - Automatic results can contain mistakes. The app is free and comes without any guarantee.
 
 ## Limits
 
 - The number of pages is limited only by the free space on the device.
 - Writing hidden under a finger is not in the photo, so it cannot be brought back.
-- Clearing the site's data in the browser deletes the scans. Save important ones as PDF.
+- Clearing the site's data in the browser deletes the files. Save important ones as PDF or make a backup.
+- Replacing text covers the old line and prints a new one on top; it does not rewrite the PDF's own text. A page with a cover is saved as a picture, so that what is hidden is really gone.
+- Locked PDFs are opened as pictures. Crop, clean-up and erase turn a PDF page into a picture first.
+- A drawn or typed signature is an electronic signature, not a certified one. Checking a certificate signature shows whether the file changed and which name the certificate gives. It does not check the issuer's trust or cancelled certificates.
+- Certificates on USB tokens cannot be used from a browser. Only RSA certificates work, and no outside time stamp is added.
 
 ## Working on it
 
@@ -35,6 +48,9 @@ Plain HTML, CSS and JavaScript with no build step. Serve the folder with any web
 | `js/imaging.js` | Page finding, straightening, finger removal, clean-up |
 | `js/files.js` | PDF, ZIP and Word writers |
 | `js/store.js` | Storage on the phone |
+| `js/items.js`, `js/edit.js` | Things placed on a page, the page editor, signatures and stamps |
+| `js/pdf.js` | Opening PDFs, joining them with scans, certificate signing and checking |
+| `js/tools.js` | Saving, PDF tools, watermark, settings, backup |
 | `js/app.js` | Screens, camera, text reading |
 
 Third-party parts are listed in `THIRD_PARTY.md`.

@@ -675,6 +675,18 @@ const jobs = {
     return { page, thumb: await t.convertToBlob({ type: 'image/jpeg', quality: 0.8 }), w: im.width, h: im.height, hidden };
   },
 
+  /* a black and white page as pure black dots on white: sharp and very small */
+  async bits({ blob, side }) {
+    const bm = await createImageBitmap(blob), k = Math.min(1, side / Math.max(bm.width, bm.height)), im = pixels(bm, bm.width * k, bm.height * k); bm.close();
+    const w = im.width, h = im.height, row = Math.ceil(w / 8), d = im.data, raw = new Uint8Array((row + 1) * h); let old = new Uint8Array(row);
+    for (let y = 0; y < h; y++) {
+      const now = new Uint8Array(row); for (let x = 0, i = y * w * 4; x < w; x++, i += 4) if (d[i] > 127) now[x >> 3] |= 128 >> (x & 7);
+      const o = y * (row + 1); raw[o] = 2; for (let x = 0; x < row; x++) raw[o + 1 + x] = now[x] - old[x]; old = now;
+    }
+    const z = await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer();
+    return { bits: new Blob([z]), w, h };
+  },
+
   /* smaller copy for a smaller file */
   async shrink({ blob, side, quality }) {
     const bm = await createImageBitmap(blob), k = Math.min(1, side / Math.max(bm.width, bm.height));
