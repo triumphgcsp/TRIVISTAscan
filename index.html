@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <!-- Lets this page connect only to its own address, not to any other site -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' blob: data:; worker-src 'self' blob:; font-src 'self' data: blob:; form-action 'none'; base-uri 'self'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' blob: data:; worker-src 'self' blob:; font-src 'self' data: blob:; form-action 'none'; base-uri 'self'; object-src 'none'; frame-src 'none'; manifest-src 'self'; require-trusted-types-for 'script'; trusted-types default">
+<meta name="referrer" content="no-referrer">
 <title>TRIVISTA Scan: free document scanner and PDF editor</title>
 <meta name="description" content="Scan papers, books and ID cards with your phone camera, then edit, sign, merge, split and compress PDFs. Reads text in Indian languages. Free, with no page limit and no account, and your files stay on your own phone or computer.">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -12,9 +13,10 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-192.png">
 <link rel="preload" href="vendor/anek.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=4acbd60a" integrity="sha256-SsvWCgLhIKanAatUitOlGgx8q4cf6steqLgFTrUFizc=">
 </head>
 <body>
+<section id="lock" hidden><form id="lockform"><img src="logo.svg" alt="TRIVISTA Scan" width="354" height="86"><h1>Your files are locked</h1><input id="lockpw" class="field" type="password" aria-label="App password" placeholder="App password" autocomplete="current-password" required><button>Open</button><p id="locksay" role="status"></p><button type="button" class="txt" id="lockforgot">Forgot the password?</button></form></section>
 
 <section id="home" class="view" data-place="home">
   <header class="hero">
@@ -203,13 +205,15 @@
   <symbol id="i-bin" viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7"/></symbol>
 </svg>
 
-<script src="js/files.js"></script>
-<script src="js/store.js"></script>
-<script src="js/items.js"></script>
-<script src="js/edit.js"></script>
-<script src="js/pdf.js"></script>
-<script src="js/parts.js"></script>
-<script src="js/tools.js"></script>
-<script src="js/app.js"></script>
+<script src="js/safe.js?v=a14322e7" integrity="sha256-oUMi56AKVjfQZyZDNfdQ+pHeWlGkgSQgxNW2cz9Kkck="></script>
+<script src="js/seals.js?v=8c2fb075" integrity="sha256-jC+wdYrHKNot2EXrliMu7wukBjMGwny//Y617djuF2A="></script>
+<script src="js/files.js?v=30f4fe7a" integrity="sha256-MPT+erPRgTajrR+Iv21x3lsuPbmDigRx6axkqf5U1yI="></script>
+<script src="js/store.js?v=d1428f72" integrity="sha256-0UKPcjgBe5uyTwcmMFXdYYiPn8t34+fAlnx6MHG4iac="></script>
+<script src="js/items.js?v=c4e3f8e6" integrity="sha256-xOP45iSRBtV2ixMPpZIxjThiXoS/AgNNyiOZhY4Gkgc="></script>
+<script src="js/edit.js?v=14a72e29" integrity="sha256-FKcuKQRLPLRLgkBrorQDuFXd4dZTJpGG8cJvtJRlR2w="></script>
+<script src="js/pdf.js?v=05476aca" integrity="sha256-BUdqyrqPu041MgEvFtyBFhgCnWManmE8wBu7nHoBMHI="></script>
+<script src="js/parts.js?v=c96e57fd" integrity="sha256-yW5X/Y5NNsxkPjEeavSc7yR2QISjvezdJ9YTs51AqpI="></script>
+<script src="js/tools.js?v=c568488d" integrity="sha256-xWhIjeEadiaXrFiacM9F1pCegXo5QxWnaqDQQgPj/Yo="></script>
+<script src="js/app.js?v=f78cfb96" integrity="sha256-94z7ltUnT9FeoaKYLakmg9aPeX2DiK+iYGuA7Koa/zA="></script>
 </body>
 </html>

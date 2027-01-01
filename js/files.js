@@ -163,8 +163,8 @@ const Files = (() => {
   /* reads back a ZIP written by this app */
   async function unzip(blob) {
     const tail = new DataView(await blob.slice(Math.max(0, blob.size - 22)).arrayBuffer()); if (tail.byteLength < 22 || tail.getUint32(0, true) !== 0x06054b50) throw new Error('this is not a TRIVISTA Scan backup file');
-    const size = tail.getUint32(12, true), at = tail.getUint32(16, true), d = new DataView(await blob.slice(at, at + size).arrayBuffer()), out = new Map(), dec = new TextDecoder();
-    for (let i = 0; i < size;) { if (d.getUint32(i, true) !== 0x02014b50) throw new Error('the backup file is damaged'); const len = d.getUint32(i + 20, true), nl = d.getUint16(i + 28, true), x = d.getUint16(i + 30, true), c = d.getUint16(i + 32, true), off = d.getUint32(i + 42, true); if (d.getUint16(i + 10, true)) throw new Error('this is not a TRIVISTA Scan backup file'); const name = dec.decode(new Uint8Array(d.buffer, i + 46, nl)); out.set(name, blob.slice(off + 30 + nl, off + 30 + nl + len)); i += 46 + nl + x + c; }
+    const size = tail.getUint32(12, true), at = tail.getUint32(16, true); if (at + size > blob.size || size > 64e6) throw new Error('the backup file is damaged'); const d = new DataView(await blob.slice(at, at + size).arrayBuffer()), out = new Map(), dec = new TextDecoder();
+    for (let i = 0; i < size;) { if (d.getUint32(i, true) !== 0x02014b50) throw new Error('the backup file is damaged'); const len = d.getUint32(i + 20, true), nl = d.getUint16(i + 28, true), x = d.getUint16(i + 30, true), c = d.getUint16(i + 32, true), off = d.getUint32(i + 42, true); if (d.getUint16(i + 10, true)) throw new Error('this is not a TRIVISTA Scan backup file'); const name = dec.decode(new Uint8Array(d.buffer, i + 46, nl)); if (off + 30 + nl + len > blob.size || out.has(name)) throw new Error('the backup file is damaged'); out.set(name, blob.slice(off + 30 + nl, off + 30 + nl + len)); i += 46 + nl + x + c; }
     return out;
   }
   return { pdf, zip, unzip, word, lock, deflate, layers, textOps, hex, utf16, bytes, CMAP, gidMap };

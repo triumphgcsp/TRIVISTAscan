@@ -3,7 +3,7 @@
 'use strict';
 const Pdf = (() => {
   const A = () => window.App, url = f => new URL(f, document.baseURI).href;
-  const script = (src, name) => window[name] ? Promise.resolve(window[name]) : new Promise((ok, no) => document.head.append(Object.assign(document.createElement('script'), { src, onload: () => ok(window[name]), onerror: () => no(new Error('a part of the app could not load. Check your internet connection.')) })));
+  const script = (src, name) => window[name] ? Promise.resolve(window[name]) : new Promise((ok, no) => document.head.append(Object.assign(document.createElement('script'), { src, integrity: self.SEALS?.[src] || '', onload: () => ok(window[name]), onerror: () => no(new Error('a part of the app could not load. Check your internet connection.')) })));
   const lib = () => script('vendor/pdf-lib.min.js', 'PDFLib'), forgeLib = () => script('vendor/forge.min.js', 'forge');
   let viewer; async function view() { if (!viewer) { viewer = await import(url('vendor/pdf.min.mjs')); viewer.GlobalWorkerOptions.workerSrc = url('vendor/pdf.worker.min.mjs'); } return viewer; }
   const openData = async (blob, password) => { const V = await view(); return V.getDocument({ data: new Uint8Array(await blob.arrayBuffer()), password, cMapUrl: url('vendor/cmaps/'), cMapPacked: true, standardFontDataUrl: url('vendor/standard_fonts/'), isEvalSupported: false, enableXfa: false }).promise; };

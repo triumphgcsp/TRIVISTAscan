@@ -2,15 +2,18 @@
 {
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); for (const k in props) if (/^(aria-|data-|role$)/.test(k)) e.setAttribute(k, props[k]); e.append(...kids.filter(k => k != null)); return e; };
+/* drawings are built piece by piece, never from text */
+const svg = (tag, at = {}, ...kids) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in at) e.setAttribute(k, at[k]); e.append(...kids); return e; }, icon = id => svg('svg', { 'aria-hidden': 'true' }, svg('use', { href: id }));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-const prefs = (() => { try { return JSON.parse(localStorage.trivista || '{}'); } catch { return {}; } })();
+const prefs = (() => { try { const v = JSON.parse(localStorage.trivista || '{}'); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; } })();
 prefs.out = { kind: 'pdf', size: 'fit', quality: 'high', search: false, ...(prefs.v === 2 ? prefs.out : {}) }; prefs.v = 2;
 const savePrefs = () => { try { localStorage.trivista = JSON.stringify(prefs); } catch {} };
 const size = n => n > 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB';
 const count = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const LOOKS = [['auto', 'Clear colour'], ['bw', 'Black and white'], ['grey', 'Grey'], ['board', 'Strong colour'], ['photo', 'Original']];
 const LANGS = [['eng', 'English'], ['tam', 'தமிழ் Tamil'], ['hin', 'हिन्दी Hindi'], ['tel', 'తెలుగు Telugu'], ['kan', 'ಕನ್ನಡ Kannada'], ['mal', 'മലയാളം Malayalam'], ['mar', 'मराठी Marathi'], ['ben', 'বাংলা Bengali'], ['guj', 'ગુજરાતી Gujarati'], ['pan', 'ਪੰਜਾਬੀ Punjabi']];
+if (!Array.isArray(prefs.langs) || !(prefs.langs = prefs.langs.filter(c => LANGS.some(l => l[0] === c))).length) delete prefs.langs;
 
 /* ---------- workers ---------- */
 function makeWorker() {
@@ -172,12 +175,18 @@ function sortPDF(d) {
   for (const p of ps) queue(async () => { if (doc !== d) return; Object.assign(p, await Pdf.look(p).catch(() => ({ photo: 0, dull: false }))); await savePage(p); }); queue(() => { if (doc === d && !$('#doc').hidden) drawDoc(); });
 }
 
+/* a small file can claim to be a giant picture and use up all memory: its size is read from the first bytes, before it is opened */
+async function tooBig(f) {
+  const d = new DataView(await f.slice(0, 262144).arrayBuffer()), n = d.byteLength, over = (w, h) => w * h > 2.5e8; if (n < 30) return false;
+  if (d.getUint32(0) === 0x89504e47) return over(d.getUint32(16), d.getUint32(20)); if (d.getUint16(0) !== 0xffd8) return false;
+  for (let i = 2; i + 9 < n;) { if (d.getUint8(i) !== 255) return false; const m = d.getUint8(i + 1); if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return over(d.getUint16(i + 7), d.getUint16(i + 5)); i += 2 + d.getUint16(i + 2); } return false;
+}
 /* adds photos one by one: store the photo, find the page, straighten, clean */
 function addPhotos(blobs, { mode = 'page', whole = false, d = doc } = {}) {
   let bad = 0, done = 0; const n = blobs.length;
   const jobs = blobs.map(blob => queue(async () => {
     let r;
-    try { r = await work('ingest', { blob, book: mode === 'book', whole }); }
+    try { if (await tooBig(blob)) throw new Error('too large'); r = await work('ingest', { blob, book: mode === 'book', whole }); }
     catch (e) { bad++; console.error(e); return; }
     for (const pg of r.pages) {
       const p = { id: uid(), doc: d.id, quad: pg.quad, bend: pg.bend, turns: pg.turns, found: r.found, fit: FIT, half: mode === 'book', filter: whole ? 'photo' : mode === 'board' ? 'board' : mode === 'card' ? 'photo' : prefs.look || 'auto', fingers: !whole, bright: 0, contrast: 0, strokes: [], w: 0, h: 0, card: mode === 'card' };
@@ -237,8 +246,8 @@ async function drawHome() {
       el('button', { className: 'open', onclick: () => go('doc-' + d.id) },
         first ? el('img', { src: thumbURL(first), alt: '', loading: 'lazy' }) : el('i', { className: 'ph' }),
         el('div', {}, el('strong', { textContent: d.name }), hit ? el('span', {}, `Page ${hit[0]}: ${hit[1]}`, el('mark', { textContent: hit[2] }), hit[3]) : el('span', { textContent: [count(d.order.length, 'page'), new Date(d.updated).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }), d.folder].filter(Boolean).join(', ') }))),
-      el('button', { className: 'ic' + (d.fav ? ' on' : ''), 'aria-label': (d.fav ? 'Remove from favourites: ' : 'Add to favourites: ') + d.name, 'aria-pressed': !!d.fav, onclick: async () => { d.fav = !d.fav; await Store.put('docs', d); drawHome(); }, innerHTML: '<svg><use href="#i-star"/></svg>' }),
-      el('button', { className: 'ic', 'aria-label': 'More for ' + d.name, onclick: () => docMenu(d), innerHTML: '<svg><use href="#i-dots"/></svg>' })));
+      el('button', { className: 'ic' + (d.fav ? ' on' : ''), 'aria-label': (d.fav ? 'Remove from favourites: ' : 'Add to favourites: ') + d.name, 'aria-pressed': !!d.fav, onclick: async () => { d.fav = !d.fav; await Store.put('docs', d); drawHome(); },  }, icon('#i-star')),
+      el('button', { className: 'ic', 'aria-label': 'More for ' + d.name, onclick: () => docMenu(d) }, icon('#i-dots'))));
   }
   if (!rows.length && docs.length) rows.push(el('li', { className: 'note', textContent: q ? 'Nothing found. The text inside a scan can be searched after you use Read text on it.' : place === 'fav' ? 'Tap the star beside a file to keep it here.' : 'This folder is empty.' }));
   if (more) rows.push(el('li', {}, el('button', { className: 'txt', textContent: `See all ${docs.length} files`, onclick: () => go('files') })));
@@ -462,7 +471,7 @@ async function startCrop() {
   c.width = w * dpr; c.height = h * dpr; c.style.cssText = `width:${w}px;height:${h}px`; c.getContext('2d').drawImage(bm, 0, 0, c.width, c.height);
   const src = el('canvas', { width: Math.min(bm.width, 1600), height: Math.min(bm.width, 1600) / bm.width * bm.height }); src.getContext('2d').drawImage(bm, 0, 0, src.width, src.height); bm.close();
   $('#big').hidden = true; c.hidden = false; c.onpointerdown = null; const box = $('#corners'); box.hidden = false; box.style.cssText = `width:${w}px;height:${h}px`;
-  const poly = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); poly.setAttribute('viewBox', '0 0 1 1'); poly.setAttribute('preserveAspectRatio', 'none'); poly.innerHTML = '<polygon/>';
+  const poly = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); poly.setAttribute('viewBox', '0 0 1 1'); poly.setAttribute('preserveAspectRatio', 'none'); poly.append(svg('polygon'));
   const outline = () => { // shows the bowed edges too
     const q = draft.quad, b = draft.bend, pts = [], f = (k, u) => u * (1 - u) * (k[0] + k[1] * (u - 0.5)), mix = (a, c, t) => [a[0] + (c[0] - a[0]) * t, a[1] + (c[1] - a[1]) * t];
     for (let i = 0; i <= 12; i++) { const u = i / 12; pts.push(mix(mix(q[0], q[1], u), mix(q[3], q[2], u), b ? f(b.top, u) : 0)); }
@@ -523,7 +532,7 @@ const plain = p => parasOf(p).map(a => a.join('\n')).join('\n\n');
 async function getReader(langs, say) {
   if (reader && readerLangs === langs.join()) return reader;
   if (reader) { await reader.terminate(); reader = null; }
-  if (!self.Tesseract) await new Promise((ok, no) => document.head.append(el('script', { src: 'vendor/tesseract.min.js', onload: ok, onerror: () => no(new Error('the text reader could not load. Check your internet connection.')) })));
+  if (!self.Tesseract) await new Promise((ok, no) => document.head.append(el('script', { src: 'vendor/tesseract.min.js', integrity: self.SEALS?.['vendor/tesseract.min.js'] || '', onload: ok, onerror: () => no(new Error('the text reader could not load. Check your internet connection.')) })));
   say(`Getting ${langs.map(c => LANGS.find(l => l[0] === c)[1]).join(', ')} (needs internet the first time)`);
   const base = new URL('vendor/', document.baseURI).href, langPath = new URL('lang', document.baseURI).href;
   reader = await Tesseract.createWorker(langs.join('+'), 1, { langPath, workerPath: base + 'worker.min.js', corePath: base, workerBlobURL: false, cacheMethod: 'none', logger: m => m.status === 'recognizing text' && ocrTick?.(m.progress) });
@@ -569,7 +578,7 @@ function titleOf(lines) {
   const hs = ls.map(l => l.h).sort((a, b) => a - b), mid = hs[hs.length >> 1], words = t => t.split(' ').length, mostly = t => (t.match(/[\p{L}\p{M}\p{N} ]/gu) || []).length / t.length > 0.8;
   const head = l => l.t.length <= 90 && words(l.t) <= 12 && mostly(l.t), sign = /^(for|to|from|dear|date|place|page|phone|ph|tel|email|e-?mail|gst(in)?|pan|cin|address|www)\b/i;
   const top = ls.slice(0, 14), caps = t => { const a = t.match(/\p{L}/gu) || [], u = a.filter(c => c !== c.toLowerCase()).length; return u / a.length > 0.7; }, centred = l => Math.abs((l.x0 + l.x1) / 2 - 0.5) < 0.09 && l.x1 - l.x0 < 0.75, strong = l => caps(l.t) || l.h > mid * 1.2 || centred(l);
-  const sub = top.map(l => l.t.match(/^(?:subject|sub|re)\s*[:;.\-]+\s*(.{6,})/i)?.[1]).find(Boolean), firm = top.slice(0, 5).find(l => head(l) && !sign.test(l.t) && FIRM.test(l.t) && strong(l)), kind = top.find(l => l !== firm && head(l) && !sign.test(l.t) && KIND.test(l.t) && (strong(l) || words(l.t) <= 6) && !/[.;]\s+\p{L}/u.test(l.t));
+  const sub = top.map(l => l.t.match(/^(?:subject|sub|re)\s*[:;.\-]+\s*(.{6,})/i)?.[1]).find(Boolean), firm = top.slice(0, 5).find(l => head(l) && !sign.test(l.t) && FIRM.test(l.t) && strong(l)), kind = top.find(l => l !== firm && head(l) && !sign.test(l.t) && KIND.test(l.t) && words(l.t) <= (/[\u0b80-\u0bff]/.test(l.t) ? 6 : 12) && (strong(l) || words(l.t) <= 6) && !/[.;]\s+\p{L}/u.test(l.t));
   let main = kind?.t || sub || ''; if (!main && !firm) { const big = top.filter(l => head(l) && !sign.test(l.t) && l.t.length > 4).sort((a, b) => b.h - a.h)[0]; if (big && (big.h > mid * 1.25 || (caps(big.t) && centred(big)))) main = big.t; }
   let out = tidy(main); if (out.length > 80) out = out.slice(0, 80).replace(/\s+\S*$/, ''); if (firm) out = out ? (out.length + firm.t.length < 110 ? `${out} - ${firm.t}` : out) : firm.t;
   return out.length >= 4 ? cleanName(out) : '';
@@ -623,8 +632,8 @@ const cleanName = s => (s.replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ').replace(/\s+/g,
 const MAIL = 'tamil@sstechsalem.com', TERMS = [
   ['Provider', ['TRIVISTA Scan (“the app”) is a product of TRIUMPHGCSP. Credits: SSTECH SALEM COMMERCIALS PRIVATE LIMITED. Questions and requests: tamil@sstechsalem.com.']],
   ['Privacy: your files stay on your device', ['Your photos, PDFs, scanned pages, the text read from them, your saved signatures and the files you make are processed and stored in this browser, on the phone, laptop or desktop you are using. TRIVISTA Scan has no server for your files and no accounts. We do not receive, copy, see or keep them.', 'The app has no advertising, no analytics and no cookies. It remembers your settings, such as language and page size, only in this browser.', 'Your browser downloads the app, the PDF tools, the text reader and the language files from GitHub Pages, which hosts this site. Like any web host, GitHub may record visitor details such as your IP address. Your files are not part of that.', 'If you write to us by email, we receive your email address and whatever you choose to put in the message. Please do not attach private documents.']],
-  ['Sharing, saving and backup', ['If you share a file, it goes to the app or person you choose, and their rules apply. A backup is made only when you ask, and is not locked, so keep it safe. If you save in a folder that your device copies to a cloud drive, that cloud will hold a copy.']],
-  ['You are responsible for your copies', ['We hold no backup. Files are lost if you clear this site’s browser data, remove the browser, use a private window, or lose or reset the device. A browser may also clear them when the device is very full. Save important pages as PDF and keep your own copy. We cannot open a PDF if you forget its password.', 'Anyone who can use this browser on this device can open your files. On a shared computer, save your file and then delete it here, with any saved signature.']],
+  ['Sharing, saving and backup', ['If you share a file, it goes to the app or person you choose, and their rules apply. A backup is made only when you ask. It is locked only if you give it a password, so keep it safe. If you save in a folder that your device copies to a cloud drive, that cloud will hold a copy.']],
+  ['You are responsible for your copies', ['We hold no backup. Files are lost if you clear this site’s browser data, remove the browser, use a private window, or lose or reset the device. A browser may also clear them when the device is very full. Save important pages as PDF and keep your own copy. We cannot open a PDF if you forget its password.', 'Unless you turn on the app lock in Settings, anyone who can use this browser on this device can open your files. If you forget the app lock password or a backup password, nobody can open those files, and we cannot recover them. No protection is perfect: keep your device, its software and its screen lock secure. On a shared computer, save your file and then delete it here, with any saved signature.']],
   ['Signatures and certificates', ['A signature that you draw, type or photograph is an electronic signature: a picture on the page. It is not legally certified, and some offices do not accept it. If you keep it for next time, it stays in this browser, and anyone who can open this browser can use it.', 'If you sign with a certificate file, the file and its password are used once on your device and are not stored or sent. Whether that signature is accepted depends on who issued the certificate and on the office that receives it.', 'The signature check shows whether the file was changed and what the certificate says. It does not prove who the person is or that the issuer is trusted.']],
   ['Proper use', ['Scan, change and sign only documents that you have the right to use. Use only your own signature and stamps, or those you are allowed to use. Replace text covers the old line and prints a new one on top. If you change a PDF that was digitally signed, the saved copy no longer carries that signature.']],
   ['Accuracy and no warranty', ['Automatic crop, finger removal, clean-up and text reading can make mistakes. Compare important pages with the original before you rely on them. The app is provided free of charge, “as is” and “as available”, without any warranty of accuracy, completeness, fitness for a purpose or uninterrupted operation, to the fullest extent permitted by the laws of India.']],
@@ -641,9 +650,10 @@ const showTerms = () => sheet(el('h2', { textContent: 'Disclaimer and terms of u
   el('div', { className: 'acts' }, el('button', { className: 'do', textContent: 'Close', onclick: () => $('#sheet').close() })));
 
 /* ---------- getting around ---------- */
-let wantTab = '';
+let wantTab = '', opened = false;
 const go = h => { location.hash = h; };
 async function route() {
+  if (!opened) return; // locked
   const h = location.hash.slice(1), id = h.slice(h.indexOf('-') + 1); let v = 'home';
   if (!$('#toast button')) $('#toast').hidden = true;
   if ($('#sheet').open) $('#sheet').close();
@@ -709,19 +719,33 @@ addEventListener('keydown', e => { if ($('#page').hidden || tool || $('#sheet').
 document.addEventListener('visibilitychange', () => { if (!document.hidden && location.hash === '#camera' && stream && stream.getVideoTracks()[0].readyState === 'ended') { closeCam(); openCam(); } });
 addEventListener('hashchange', () => route().catch(failed));
 
-window.App = { redoSheet, nameDoc, nameSoon, fitAgain, $, $$, el, sheet, toast, chips, size, count, clamp, uid, prefs, savePrefs, Store, queue, work, failed, info, ask, savePage, saveDoc, face, flat, plain, parasOf, ready, readAll, langPicker, langs, askOCR, showText, cleanName, FONT, newDoc, useDoc, takeFiles, copyInto, drawHome, drawDoc, docMenu, showTerms, mail, go, render, chosen, showBig, folders,
+window.App = { svg, lockNow: () => location.reload(), redoSheet, nameDoc, nameSoon, fitAgain, $, $$, el, sheet, toast, chips, size, count, clamp, uid, prefs, savePrefs, Store, queue, work, failed, info, ask, savePage, saveDoc, face, flat, plain, parasOf, ready, readAll, langPicker, langs, askOCR, showText, cleanName, FONT, newDoc, useDoc, takeFiles, copyInto, drawHome, drawDoc, docMenu, showTerms, mail, go, render, chosen, showBig, folders,
   get doc() { return doc; }, get docs() { return docs; }, set docs(v) { docs = v; }, get pages() { return pages; }, get cur() { return cur; }, get picking() { return picking && picked.size > 0; }, openTab, LANGS, getReader, idle: () => chain, named: () => naming, readTop, titleOf,
   ranges(text, n) { const out = []; for (const t of text.split(/[,;]+/).map(x => x.trim()).filter(Boolean)) { const m = t.match(/^(\d+)(?:\s*[-–]\s*(\d+))?$/); if (!m) return null; const a = +m[1], b = +(m[2] || m[1]); if (a < 1 || b < a || b > n) return null; out.push([...Array(b - a + 1)].map((_, i) => a + i)); } return out.length ? out : null; } };
+
+/* ---------- the app lock ---------- */
+async function openLock() {
+  const lock = await Store.lock(); if (!lock) return;
+  const box = $('#lock'), pw = $('#lockpw'), say = $('#locksay'), rest = [...document.body.children].filter(e => e !== box && e.id !== 'toast' && e.tagName !== 'SCRIPT' && e.tagName !== 'DIALOG'); rest.forEach(e => { e.inert = true; }); box.hidden = false; pw.focus();
+  await new Promise(done => {
+    $('#lockform').onsubmit = async e => { e.preventDefault(); const b = $('#lockform button'); b.disabled = true; say.textContent = 'Opening…'; const ok = await Safe.unlock(lock, pw.value); pw.value = ''; b.disabled = false; say.textContent = ok ? '' : 'That password is not right.'; if (ok) done(); else pw.focus(); };
+    $('#lockforgot').onclick = () => sheet(el('h2', { textContent: 'Forgot the password?' }), el('p', { textContent: 'Nobody can open these files without the password, not even us. That is what keeps them safe. If you have a backup, erase this copy and bring the backup back from Settings.' }), el('div', { className: 'acts' }, el('button', { className: 'do', textContent: 'Try again', onclick: () => $('#sheet').close() }), el('button', { className: 'warn', textContent: 'Erase all files', onclick: () => sheet(el('h2', { textContent: 'Erase everything?' }), el('p', { textContent: 'All scans, PDFs and saved signatures in this app on this device will be deleted for good.' }), el('div', { className: 'acts' }, el('button', { className: 'do', textContent: 'Keep my files', onclick: () => $('#sheet').close() }), el('button', { className: 'warn', textContent: 'Yes, erase all', onclick: async () => { await Store.erase(); location.reload(); } }))) })));
+  });
+  if (lock.todo) { say.textContent = 'Finishing…'; await Store.convert(lock.todo === 'on', (i, n) => { say.textContent = `Finishing ${i} of ${n}`; }); if (lock.todo === 'on') { delete lock.todo; await Store.setLock(lock); } else { await Store.setLock(null); Safe.forget(); } }
+  box.hidden = true; rest.forEach(e => { e.inert = false; });
+}
+let away = 0; document.addEventListener('visibilitychange', () => { if (document.hidden) away = Date.now(); else if (Safe.on && away && Date.now() - away > 5 * 60000 && !waiting && !ocrBusy) location.reload(); });
 
 (async () => {
   Tools.theme();
   try { await Store.open(); } catch { $('#empty').hidden = false; return toast('This browser is not letting the site keep scans. Turn off private browsing and open it again.', null, null, 60000); }
-  docs = await Store.all('docs');
+  await openLock(); opened = true; docs = await Store.all('docs');
   if (location.hash === '#camera') history.replaceState(null, '', '#');
   await route();
   // clear out anything left from deleted pages
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  const sound = async s => (await Store.all(s)).length === (await Store.keys(s)).length; if (!await sound('docs') || !await sound('pages')) return toast('Some stored files could not be read. Nothing was deleted. Bring back a backup if something is missing.', null, null, 15000); // never clear out on a partial view
   const live = new Set(docs.flatMap(d => d.order)); for (const k of await Store.keys('pages')) if (!live.has(k)) await Store.dropPage(k);
   const used = new Set((await Store.all('pages')).map(p => (p.src || p.was)?.id).filter(Boolean)); for (const k of await Store.keys('blobs')) if (String(k).startsWith('pdf:') && !used.has(String(k).slice(4))) await Store.del('blobs', k);
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
 }
