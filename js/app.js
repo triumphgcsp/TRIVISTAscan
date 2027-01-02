@@ -84,6 +84,7 @@ async function useDoc(id) {
 async function render(p, d = doc) {
   let r;
   if (p.src) r = await Pdf.render(p);
+  else if (p.geo) { const blob = await Store.get('blobs', p.id + ':o'); if (!blob) return; r = await Site.stamp(blob, p); } // a GPS photo: never cropped or cleaned
   else {
     const blob = await Store.get('blobs', p.id + ':o'); if (!blob) return;
     const { quad, bend, turns, filter, bright, contrast, strokes, fingers, edges } = p;
@@ -103,6 +104,7 @@ async function faceOf(p) {
   return new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
 }
 const face = async p => { try { p.face = await faceOf(p); await savePage(p); if (doc && p.doc === doc.id) tile(p); } catch (e) { failed(e); } };
+const gpsOf = ps => ps.filter(p => p?.geo), KEPT = 'GPS photos are kept as they were taken. They are not cropped or cleaned.';
 const turnPage = p => setPage(p, { turns: p.turns + 1, items: Items.turn(p.items), manual: true });
 /* finds the paper again on pages that are already here. Pages changed by hand, whole photos and book halves stay as they are */
 const FIT = 4, canFit = p => !p.src && (p.fingers || p.was) && !p.manual && !p.half && !p.strokes?.length && !p.items?.length && !p.card;
@@ -138,6 +140,7 @@ async function toPicture(p, filter = 'photo') {
 }
 const KEEP = ['src', 'was', 'filter', 'bright', 'contrast', 'quad', 'bend', 'turns', 'strokes', 'fingers', 'edges', 'found', 'fit', 'manual', 'text'];
 async function relook(ps, change, quiet) {
+  if (gpsOf(ps).length) { ps = ps.filter(p => !p.geo); if (!ps.length) return quiet ? undefined : toast(KEPT); }
   const d = doc, go = ps.filter(p => !p.src || p.photo || change?.force), left = ps.length - go.length, old = []; let n = 0; const { force, ...ch } = change || { filter: prefs.look === 'bw' || prefs.look === 'grey' ? prefs.look : 'auto' }; void force;
   const jobs = go.map(p => queue(async () => {
     if (!d.order.includes(p.id)) return; info(`Cleaning page ${++n} of ${go.length}`); old.push([p, Object.fromEntries(KEEP.map(k => [k, p[k]]))]);
@@ -201,6 +204,14 @@ function addPhotos(blobs, { mode = 'page', whole = false, d = doc } = {}) {
     info(); if (bad) toast(`${count(bad, 'photo')} could not be opened. Use JPG, PNG or WebP photos.`, null, null, 9000);
   });
 }
+/* a GPS photo: the whole photo is kept, with the place and time of the moment it was taken */
+function addSite(blob, geo, d = doc) {
+  const { msg, small } = Site.set; return queue(async () => {
+    const kept = small ? (await work('shrink', { blob, side: 1600, quality: 0.8 })).blob : (await work('ingest', { blob, whole: true })).original;
+    const p = { id: uid(), doc: d.id, quad: FULL(), bend: null, turns: 0, found: true, fit: FIT, filter: 'photo', fingers: false, bright: 0, contrast: 0, strokes: [], w: 0, h: 0, geo, msg, small };
+    await Store.put('blobs', kept, p.id + ':o'); await savePage(p); d.order.push(p.id); await saveDoc(d); if (d === doc) { pages.set(p.id, p); tile(p); } await render(p, d);
+  }).catch(failed);
+}
 /* PDF files: every page is kept as it is and stays sharp */
 async function addPDF(file, d = doc) {
   const r = await queue(() => { info('Opening ' + (file.name || 'the PDF')); return Pdf.bring(file, d); }); if (!r) return info();
@@ -238,7 +249,7 @@ async function drawHome() {
   for (const d of show) {
     let hit = '';
     if (q && !d.name.toLowerCase().includes(q)) {
-      for (const [i, id] of d.order.entries()) { const g = by.get(id), t = g && (g.text || g.items?.length) && plain(g), at = t ? t.toLowerCase().indexOf(q) : -1; if (at >= 0) { hit = [i + 1, t.slice(Math.max(0, at - 24), at), t.slice(at, at + q.length), t.slice(at + q.length, at + q.length + 30)]; break; } }
+      for (const [i, id] of d.order.entries()) { const g = by.get(id), t = g && (g.geo ? Site.text(g) + '\n' + plain(g) : (g.text || g.items?.length) && plain(g)), at = t ? t.toLowerCase().indexOf(q) : -1; if (at >= 0) { hit = [i + 1, t.slice(Math.max(0, at - 24), at), t.slice(at, at + q.length), t.slice(at + q.length, at + q.length + 30)]; break; } }
       if (!hit) continue;
     }
     const first = by.get(d.order.find(i => by.get(i)?.thumb));
@@ -292,9 +303,9 @@ function askDelete(d) {
 function info(text) {
   if (!doc) return;
   const n = doc.order.length; $('#pick').hidden = !n; $$('#docfoot [data-need]').forEach(b => { b.disabled = !n; });
-  const read = doc.order.filter(i => pages.get(i)?.text).length;
-  $('#docinfo').textContent = text || (moving ? 'Tap the page that should come after the moved pages.' : picking ? (picked.size ? `${count(picked.size, 'page')} selected` : 'Tap the pages you want to change.') :
-    n ? count(n, 'page') + (read ? `, text read on ${read === n ? (n === 1 ? 'it' : 'all') : read}` : '') + '. Tap a page to change it.' : 'No pages yet. Scan with the camera, or add photos or a PDF.');
+  const word = doc.site ? 'photo' : 'page', read = doc.order.filter(i => pages.get(i)?.text).length;
+  $('#docinfo').textContent = text || (moving ? 'Tap the page that should come after the moved pages.' : picking ? (picked.size ? `${count(picked.size, word)} selected` : `Tap the ${word}s you want to ${doc.site ? 'use' : 'change'}.`) :
+    n ? count(n, word) + (read ? `, text read on ${read === n ? (n === 1 ? 'it' : 'all') : read}` : '') + `. Tap a ${word} to ${doc.site ? 'open' : 'change'} it.` : 'No pages yet. Scan with the camera, or add photos or a PDF.');
 }
 function makeTile(p) {
   const li = el('li', { id: 'p-' + p.id });
@@ -318,6 +329,7 @@ function drawDoc() {
   const want = doc.order.map(i => pages.get(i)).filter(Boolean);
   const again = !picking && want.some(stale); if (again && $('#refit').hidden) scrollTo(0, 0); $('#refit').hidden = !again;
   const dull = picking || doc.asis ? [] : grey(); $('#photos').hidden = !dull.length; $('#photos [data-do=whiten]').textContent = `Clean ${count(dull.length, 'page')}`;
+  const gps = gpsOf(want).length > 0; $('#sitebox').hidden = picking || !(gps || doc.site); $('#sitebox [data-do=report]').hidden = !want.length; $$('[data-gps]').forEach(b => { b.hidden = !gps; });
   box.replaceChildren(...want.map(p => $('#p-' + p.id) || makeTile(p))); want.forEach(fillTile);
   $('#docfoot').hidden = picking; $('#picknav').hidden = !picking; $('#pick').textContent = picking ? 'Done' : 'Select';
   info();
@@ -335,6 +347,7 @@ const chosen = () => doc.order.filter(i => picked.has(i)).map(i => pages.get(i))
 function need(n, why) { if (picked.size >= n) return true; toast(why || 'Tap one or more pages first.'); return false; }
 const ready = async ps => { if (ps.every(p => p.w)) return; await chain; };
 async function splitPages(ps) {
+  if (gpsOf(ps).length) return toast(KEPT);
   const pdf = ps.filter(p => p.src && p.photo); if (pdf.length) await relook(pdf, null, true);
   if (ps.some(p => p.src)) return toast('Split book works on photos. Open the page and turn it into a picture first.');
   for (const p of ps) await queue(async () => {
@@ -364,8 +377,10 @@ async function flat(p, side, only) {
 
 /* ---------- camera ---------- */
 let stream = null, mode = prefs.mode || 'page', auto = prefs.auto !== false, looping = false, still = 0, lastQuad = null, armed = true, shooting = false, taken = [];
-const HINT = { page: 'Point at the whole page', book: 'Fit both pages of the open book', card: 'Front first, then back', board: 'Fit the whole board' };
-async function openCam() {
+const HINT = { page: 'Point at the whole page', book: 'Fit both pages of the open book', card: 'Front first, then back', board: 'Fit the whole board', site: '' };
+let wantSite = false; const gps = () => { wantSite = true; go('camera'); };
+async function openCam(again) {
+  if (!again) { const s = doc?.site || null, on = wantSite || !!s; wantSite = false; mode = on ? 'site' : prefs.mode || 'page'; Object.assign(Site.set, { msg: s?.msg || '', small: s ? !!s.small : !!prefs.smallGps }); }
   taken = []; camCount(); setMode(mode); setAuto(auto); $('#hint').textContent = 'Starting camera…';
   try {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('none');
@@ -383,17 +398,17 @@ async function openCam() {
   const caps = stream.getVideoTracks()[0].getCapabilities?.() || {}; $('#torch').hidden = !caps.torch;
   $('#hint').textContent = HINT[mode]; still = 0; armed = true; lastQuad = null; if (!looping) live();
 }
-function closeCam() { stream?.getTracks().forEach(t => t.stop()); stream = null; $('#video').srcObject = null; $('#outline polygon').setAttribute('points', ''); }
+function closeCam() { Site.stop(); stream?.getTracks().forEach(t => t.stop()); stream = null; $('#video').srcObject = null; $('#outline polygon').setAttribute('points', ''); }
 /* looks for the page a few times a second and takes the photo once it holds still */
 async function live() {
   looping = true; const v = $('#video'), c = document.createElement('canvas'), x = c.getContext('2d', { willReadFrequently: true });
   while (stream) {
     const t = performance.now();
-    if (v.videoWidth && !shooting && !document.hidden) {
+    if (mode !== 'site' && v.videoWidth && !shooting && !document.hidden) {
       const k = 320 / Math.max(v.videoWidth, v.videoHeight); c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
       x.drawImage(v, 0, 0, c.width, c.height);
       const f = await watch('detect', { image: x.getImageData(0, 0, c.width, c.height) }).catch(() => null);
-      if (!stream) break;
+      if (!stream) break; if (mode === 'site') continue;
       const q = f && f.ends < 2 ? f.quad : null, box = $('.finder').getBoundingClientRect(), s = Math.min(box.width / v.videoWidth, box.height / v.videoHeight);
       const o = $('#outline'); o.style.width = v.videoWidth * s + 'px'; o.style.height = v.videoHeight * s + 'px';
       $('polygon', o).setAttribute('points', q ? q.map(p => p.map(n => (n * 100).toFixed(2)).join()).join(' ') : '');
@@ -410,22 +425,29 @@ async function live() {
 async function shoot() {
   if (!stream || shooting) return; shooting = true;
   try {
-    const v = $('#video'), track = stream.getVideoTracks()[0]; let blob = null;
+    const v = $('#video'), track = stream.getVideoTracks()[0], site = mode === 'site'; let blob = null, geo = site && Site.now();
     if (self.ImageCapture && !prefs.noPhoto) { // full camera resolution where the phone offers it
       try { blob = await Promise.race([new ImageCapture(track).takePhoto(), new Promise((_, n) => setTimeout(() => n(new Error('slow')), 5000))]); } catch { blob = null; }
     }
-    if (!blob || !blob.size) { const c = el('canvas', { width: v.videoWidth, height: v.videoHeight }); c.getContext('2d').drawImage(v, 0, 0); blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.93)); }
+    if (!blob || !blob.size) { if (site) geo = Site.now(); const c = el('canvas', { width: v.videoWidth, height: v.videoHeight }); c.getContext('2d').drawImage(v, 0, 0); blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.93)); }
     const f = $('#flash'); f.classList.remove('on'); void f.offsetWidth; f.classList.add('on'); navigator.vibrate?.(30);
-    if (!doc) doc = await newDoc(), pages = new Map();
-    taken.push(blob); camCount(blob); addPhotos([blob], { mode });
-    $('#hint').textContent = mode === 'card' && taken.length === 1 ? 'Now turn the card over' : mode === 'book' ? 'Got it. Turn the page' : 'Got it. Next page';
+    if (!doc) { const d = await newDoc(site ? Site.set.msg.split('\n')[0].slice(0, 80) || `GPS photos ${Site.day(geo)} ${Site.hour(geo, false).replace(':', '.')}` : undefined); if (site) { Object.assign(d, { named: true, site: { ...Site.set } }); await saveDoc(d); } doc = d; pages = new Map(); }
+    taken.push(blob); camCount(blob); if (site) addSite(blob, geo); else addPhotos([blob], { mode });
+    if (site && geo.lat === null && !taken.warned) { taken.warned = true; toast('This photo has no location. Wait until the numbers show before the next one.', null, null, 7000); }
+    $('#hint').textContent = site ? `Photo ${taken.length} taken` : mode === 'card' && taken.length === 1 ? 'Now turn the card over' : mode === 'book' ? 'Got it. Turn the page' : 'Got it. Next page';
   } catch (e) { failed(e); } finally { shooting = false; }
 }
 function camCount(blob) {
   const im = $('#last img'); $('#last b').textContent = taken.length || '';
   if (blob) { if (im.src) URL.revokeObjectURL(im.src); im.src = URL.createObjectURL(blob); im.hidden = false; } else if (!taken.length) im.hidden = true;
 }
-function setMode(m) { mode = prefs.mode = m; savePrefs(); $$('[data-mode]').forEach(b => b.setAttribute('aria-checked', b.dataset.mode === m)); $('#hint').textContent = HINT[m]; }
+const geoPanel = () => Site.panel($('#geo'));
+Site.onset = () => { prefs.smallGps = Site.set.small; savePrefs(); if (doc?.site) { doc.site = { ...Site.set }; saveDoc(doc).catch(failed); } if (!$('#geo').hidden) geoPanel(); };
+function setMode(m) {
+  mode = m; if (m !== 'site') { prefs.mode = m; savePrefs(); } // the camera opens for papers next time, so location is used only when asked for
+  const site = m === 'site'; $('#geo').hidden = !site; $('#auto').hidden = site; if (site) { $('#outline polygon').setAttribute('points', ''); Site.start(geoPanel); } else Site.stop(); setHint(m);
+}
+function setHint(m) { $$('[data-mode]').forEach(b => b.setAttribute('aria-checked', b.dataset.mode === m)); $('#hint').textContent = HINT[m]; const on = $(`[data-mode=${m}]`), row = on.parentElement; row.scrollLeft = on.offsetLeft - row.offsetLeft - (row.clientWidth - on.offsetWidth) / 2; }
 function setAuto(a) { auto = prefs.auto = a; savePrefs(); const b = $('#auto'); b.setAttribute('aria-pressed', a); b.textContent = a ? 'Auto capture on' : 'Auto capture off'; }
 
 /* ---------- page editor ---------- */
@@ -449,6 +471,7 @@ function setTool(t) {
   if (!cur) return;
   if (tool === 'edit' || was === 'edit') showBig(); if (tool === 'look') lookTools(); if (tool === 'crop') startCrop(); if (tool === 'erase') startErase();
   if (!tool) { const b = (n, f, o) => el('button', { textContent: n, onclick: f, ...o }), p = cur, row = (...k) => $('#tools').append(el('div', { className: 'row' }, ...k.filter(Boolean)));
+    if (tab === 'adjust' && p.geo) return row(b('Message', () => Site.reword([p])), b('Rotate', () => busy(turnPage(p))));
     if (tab === 'adjust') row(b('Crop', () => pictureFirst(p, () => setTool('crop'))), b('Look', () => pictureFirst(p, () => setTool('look'))), b('Rotate', () => busy(turnPage(p))), b('Remove marks', () => pictureFirst(p, () => setTool('erase'))), p.was ? b('Original page', () => busy(putBack(p))) : null);
     if (tab === 'more') row(b('Read text', () => acts['t-text']()), b('Save this page', () => Tools.save([p])), b('Watermark', () => Tools.watermark()), b('Page numbers', () => Tools.numbers()), b('Delete page', () => acts['t-delete'](), { className: 'warn' })); }
 }
@@ -632,6 +655,7 @@ const cleanName = s => (s.replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ').replace(/\s+/g,
 const MAIL = 'tamil@sstechsalem.com', TERMS = [
   ['Provider', ['TRIVISTA Scan (“the app”) is a product of TRIUMPHGCSP. Credits: SSTECH SALEM COMMERCIALS PRIVATE LIMITED. Questions and requests: tamil@sstechsalem.com.']],
   ['Privacy: your files stay on your device', ['Your photos, PDFs, scanned pages, the text read from them, your saved signatures and the files you make are processed and stored in this browser, on the phone, laptop or desktop you are using. TRIVISTA Scan has no server for your files and no accounts. We do not receive, copy, see or keep them.', 'The app has no advertising, no analytics and no cookies. It remembers your settings, such as language and page size, only in this browser.', 'Your browser downloads the app, the PDF tools, the text reader and the language files from GitHub Pages, which hosts this site. Like any web host, GitHub may record visitor details such as your IP address. Your files are not part of that.', 'If you write to us by email, we receive your email address and whatever you choose to put in the message. Please do not attach private documents.']],
+  ['GPS photos and location', ['Location is used only while the GPS photo camera is open, and only if you allow it. The app prints the latitude, longitude, date and time under your photo and keeps them with it on your device. It does not send them to us or to any map or address service. Your phone or browser works out the place with its own location service, which may contact its maker, such as Google or Apple, under their rules.', 'Anyone who receives the photo or report can see where and when it was taken. Share it only with people who should know.', 'The readings are only as good as your phone. Accuracy is the phone’s own estimate, and trees, buildings and indoor places make it worse. The time comes from the phone’s clock, and a phone can be set to a wrong time or a false place. GPS photos are not a land survey or a boundary measurement, and they are not certified proof. Ask the office that will receive them what it accepts, and use a licensed surveyor where the law needs one.']],
   ['Sharing, saving and backup', ['If you share a file, it goes to the app or person you choose, and their rules apply. A backup is made only when you ask. It is locked only if you give it a password, so keep it safe. If you save in a folder that your device copies to a cloud drive, that cloud will hold a copy.']],
   ['You are responsible for your copies', ['We hold no backup. Files are lost if you clear this site’s browser data, remove the browser, use a private window, or lose or reset the device. A browser may also clear them when the device is very full. Save important pages as PDF and keep your own copy. We cannot open a PDF if you forget its password.', 'Unless you turn on the app lock in Settings, anyone who can use this browser on this device can open your files. If you forget the app lock password or a backup password, nobody can open those files, and we cannot recover them; only your own recovery code can. If you use the fingerprint step, your phone keeps its secret in its own password manager, which may copy it to your phone account. A virus on the device can see what you see and type. No protection is perfect: keep your device, its software and its screen lock secure. On a shared computer, save your file and then delete it here, with any saved signature.']],
   ['Signatures and certificates', ['A signature that you draw, type or photograph is an electronic signature: a picture on the page. It is not legally certified, and some offices do not accept it. If you keep it for next time, it stays in this browser, and anyone who can open this browser can use it.', 'If you sign with a certificate file, the file and its password are used once on your device and are not stored or sent. Whether that signature is accepted depends on who issued the certificate and on the office that receives it.', 'The signature check shows whether the file was changed and what the certificate says. It does not prove who the person is or that the issuer is trusted.']],
@@ -678,8 +702,8 @@ async function takeFiles(list, m = 'page', name) {
   const isPDF = f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name || ''), fs = [...list].filter(f => isPDF(f) || !f.type || f.type.startsWith('image/')); if (!fs.length) { if (list.length) toast('Choose photos or PDF files.'); return; }
   const one = fs.length === 1 && isPDF(fs[0]) && fs[0].name.replace(/\.pdf$/i, '');
   if (!doc) { const d = await newDoc(name || one); await useDoc(d.id); }
-  const d = doc; if (location.hash !== '#doc-' + d.id) go('doc-' + d.id); navigator.storage?.persist?.();
-  for (let i = 0; i < fs.length;) { if (isPDF(fs[i])) { await addPDF(fs[i++], d).catch(failed); continue; } const g = []; while (i < fs.length && !isPDF(fs[i])) g.push(fs[i++]); await addPhotos(g, { mode: m, d }); }
+  const d = doc; if (m === 'site' && !d.order.length && !d.site) { d.site = { ...Site.set }; d.named = true; await saveDoc(d); } if (location.hash !== '#doc-' + d.id) go('doc-' + d.id); navigator.storage?.persist?.();
+  for (let i = 0; i < fs.length;) { if (isPDF(fs[i])) { await addPDF(fs[i++], d).catch(failed); continue; } const g = []; while (i < fs.length && !isPDF(fs[i])) g.push(fs[i++]); await addPhotos(g, { mode: m, d, whole: !!d.site }); if (d.site) toast('Photos from your files have no place and time printed, because this app did not take them.', null, null, 9000); }
   nameSoon(d);
   if (!d.order.length) { docs = docs.filter(x => x !== d); await Store.del('docs', d.id); if (doc === d) go(''); }
   return d;
@@ -707,6 +731,9 @@ const acts = {
   home: () => go(''), files: () => go('files'), fav: () => go('favourites'), settings: () => go('settings'), add: () => sheet(el('h2', { textContent: 'Add pages' }), el('div', { className: 'acts' }, el('button', { className: 'do', textContent: 'Scan with camera', onclick: () => { $('#sheet').close(); go('camera'); } }), el('button', { textContent: 'Photos or PDF files', onclick: () => { $('#sheet').close(); $('#files').click(); } }))),
   'd-edit': () => openTab('edit'), 'd-sign': () => openTab('sign'), 'd-more': () => Tools.more(), 'p-save': () => need(1) && Tools.save(chosen()), scan: () => { navigator.storage?.persist?.(); go('camera'); }, import: () => $('#files').click(),
   sample: async () => takeFiles([new File([await (await fetch('sample.jpg')).blob()], 'sample.jpg', { type: 'image/jpeg' })]),
+  sitemsg: () => { if (Site.state === 'off') return Site.denied(() => Site.start(geoPanel)); const last = docs.filter(d => d.site?.msg && d !== doc).sort((a, b) => b.updated - a.updated)[0]; Site.edit(last?.site.msg); },
+  report: () => Site.report(doc.order.map(i => pages.get(i)).filter(Boolean), () => { $('#sheet').close(); picking = true; picked.clear(); drawDoc(); toast('Tap the photos you want, then tap Report.', null, null, 5000); }),
+  'p-report': () => need(1) && Site.report(chosen()), 'p-msg': () => { if (!need(1)) return; const ps = gpsOf(chosen()); ps.length ? Site.reword(ps) : toast('Choose GPS photos.'); },
   pick: () => { picking = !picking; moving = false; picked.clear(); drawDoc(); },
   ocr: () => { const ps = doc.order.map(i => pages.get(i)); askOCR(ps, () => showText(ps)); }, export: () => Tools.save(cur && !$('#page').hidden ? doc.order.map(i => pages.get(i)) : null),
   'p-all': () => { const all = picked.size === doc.order.length; picked = new Set(all ? [] : doc.order); drawDoc(); },
@@ -734,10 +761,10 @@ $('#docname').onkeydown = e => { if (e.key === 'Enter') e.target.blur(); };
 let findTimer; $('#find').oninput = () => { clearTimeout(findTimer); findTimer = setTimeout(drawHome, 200); };
 addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); takeFiles(e.dataTransfer.files).catch(failed); });
 addEventListener('keydown', e => { if ($('#page').hidden || tool || $('#sheet').open) return; if (e.target.closest('input,textarea')) return; if (e.key === 'ArrowLeft') step(-1); if (e.key === 'ArrowRight') step(1); });
-document.addEventListener('visibilitychange', () => { if (!document.hidden && location.hash === '#camera' && stream && stream.getVideoTracks()[0].readyState === 'ended') { closeCam(); openCam(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && location.hash === '#camera' && stream && stream.getVideoTracks()[0].readyState === 'ended') { closeCam(); openCam(true); } });
 addEventListener('hashchange', () => route().catch(failed));
 
-window.App = { onTrip: () => { trip = true; }, svg, lockNow: () => location.reload(), redoSheet, nameDoc, nameSoon, fitAgain, $, $$, el, sheet, toast, chips, size, count, clamp, uid, prefs, savePrefs, Store, queue, work, failed, info, ask, savePage, saveDoc, face, flat, plain, parasOf, ready, readAll, langPicker, langs, askOCR, showText, cleanName, FONT, newDoc, useDoc, takeFiles, copyInto, drawHome, drawDoc, docMenu, showTerms, mail, go, render, chosen, showBig, folders,
+window.App = { gps, onTrip: () => { trip = true; }, svg, lockNow: () => location.reload(), redoSheet, nameDoc, nameSoon, fitAgain, $, $$, el, sheet, toast, chips, size, count, clamp, uid, prefs, savePrefs, Store, queue, work, failed, info, ask, savePage, saveDoc, face, flat, plain, parasOf, ready, readAll, langPicker, langs, askOCR, showText, cleanName, FONT, newDoc, useDoc, takeFiles, copyInto, drawHome, drawDoc, docMenu, showTerms, mail, go, render, chosen, showBig, folders,
   get doc() { return doc; }, get docs() { return docs; }, set docs(v) { docs = v; }, get pages() { return pages; }, get cur() { return cur; }, get picking() { return picking && picked.size > 0; }, openTab, LANGS, getReader, idle: () => chain, named: () => naming, readTop, titleOf,
   ranges(text, n) { const out = []; for (const t of text.split(/[,;]+/).map(x => x.trim()).filter(Boolean)) { const m = t.match(/^(\d+)(?:\s*[-–]\s*(\d+))?$/); if (!m) return null; const a = +m[1], b = +(m[2] || m[1]); if (a < 1 || b < a || b > n) return null; out.push([...Array(b - a + 1)].map((_, i) => a + i)); } return out.length ? out : null; } };
 

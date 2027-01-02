@@ -24,7 +24,7 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-192.png">
 <link rel="preload" href="vendor/anek.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css?v=c03f991c" integrity="sha256-wD+ZHCSErvE70+mLsOZ95Xjcz/MDczQ5g8R4IKcoCn8=">
+<link rel="stylesheet" href="style.css?v=c673b5f8" integrity="sha256-xnO1+GywG2qhSefecwhPdItG6sdkRUbq456AMY3Vvqs=">
 </head>
 <body>
 <div id="cover" hidden><img src="logo.svg" alt="" width="354" height="86"></div>
@@ -47,7 +47,8 @@
     </div>
   </header>
   <main class="wrap">
-    <section class="onlyhome" aria-label="PDF tools"><div id="grid">
+    <section class="onlyhome" aria-label="Tools"><div id="grid">
+      <button data-tool="gps"><svg><use href="#i-pin"/></svg>GPS photos</button>
       <button data-tool="edit"><svg><use href="#i-pen"/></svg>Edit PDF</button>
       <button data-tool="sign"><svg><use href="#i-sign"/></svg>Sign PDF</button>
       <button data-tool="merge"><svg><use href="#i-merge"/></svg>Merge</button>
@@ -96,6 +97,7 @@
   <p id="docinfo" class="wrap note" role="status"></p>
   <div class="wrap" id="refit" hidden><p>Cleaning is better now. Photos and dark copies of cards on a page come out lighter and clearer.</p><button data-do="refit">Fix all pages</button></div>
   <div class="wrap" id="photos" hidden><p>These pages are photos of paper. They can be made white and clear like a scan. Stamps and signatures keep their colour.</p><div><button data-do="whiten">Clean pages</button><button class="txt" data-do="asis">Leave as they are</button></div></div>
+  <div class="wrap" id="sitebox" hidden><button data-do="report"><svg><use href="#i-pin"/></svg>Make PDF report</button><button data-do="scan">Take more photos</button></div>
   <ol id="pages" class="wrap"></ol>
   <div class="foot" id="docfoot">
     <nav id="docnav">
@@ -108,7 +110,9 @@
   </div>
   <nav class="bottom many" id="picknav" hidden>
     <button data-do="p-all">All</button>
+    <button data-do="p-report" data-gps hidden>Report</button>
     <button data-do="p-save">Save</button>
+    <button data-do="p-msg" data-gps hidden>Message</button>
     <button data-do="p-move">Move</button>
     <button data-do="p-turn">Rotate</button>
     <button data-do="p-look">Look</button>
@@ -144,12 +148,14 @@
     <button class="pill" id="auto" data-do="auto" aria-pressed="true">Auto capture on</button>
     <button class="ic" id="torch" data-do="torch" aria-label="Light" hidden><svg><use href="#i-torch"/></svg></button>
   </div>
+  <button id="geo" data-do="sitemsg" hidden></button>
   <div class="cambot">
     <div class="modes" role="radiogroup" aria-label="What are you scanning?">
       <button role="radio" data-mode="page">Document</button>
       <button role="radio" data-mode="book">Book</button>
       <button role="radio" data-mode="card">ID card</button>
       <button role="radio" data-mode="board">Whiteboard</button>
+      <button role="radio" data-mode="site">GPS photo</button>
     </div>
     <div class="shoot">
       <button id="last" data-do="camclose" aria-label="Show captured pages"><img alt="" hidden><b></b></button>
@@ -187,6 +193,7 @@
 
 <svg hidden>
   <symbol id="i-cam" viewBox="0 0 24 24"><path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.6"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21.500c-4.500-5-7-8.500-7-12a7 7 0 0 1 14 0c0 3.500-2.500 7-7 12z"/><circle cx="12" cy="9.500" r="2.600"/></symbol>
   <symbol id="i-pen" viewBox="0 0 24 24"><path d="m4 20 1-5L16 4l4 4L9 19zM13 7l4 4"/></symbol>
   <symbol id="i-sign" viewBox="0 0 24 24"><path d="M3 17c4-9 7-12 8-9s-5 9-2 9 4-5 6-5-1 4 1 4 2-1 4-1M3 21h18"/></symbol>
   <symbol id="i-merge" viewBox="0 0 24 24"><path d="M4 3h7v8H4zM4 13h7v8H4zM14 12h6M17 9v6"/></symbol>
@@ -225,8 +232,9 @@
 <script src="js/items.js?v=c4e3f8e6" integrity="sha256-xOP45iSRBtV2ixMPpZIxjThiXoS/AgNNyiOZhY4Gkgc="></script>
 <script src="js/edit.js?v=14a72e29" integrity="sha256-FKcuKQRLPLRLgkBrorQDuFXd4dZTJpGG8cJvtJRlR2w="></script>
 <script src="js/pdf.js?v=5fab2a3d" integrity="sha256-X6sqPa7r7IJ4ZT1uEeGdCyx9fUgCpzQFVMMflySQ/4M="></script>
+<script src="js/site.js?v=4a860407" integrity="sha256-SoYEBzwB0rYA/kBWIdrYOZUFvDrPQUYB/8ZtWg1clqg="></script>
 <script src="js/parts.js?v=c96e57fd" integrity="sha256-yW5X/Y5NNsxkPjEeavSc7yR2QISjvezdJ9YTs51AqpI="></script>
-<script src="js/tools.js?v=c6b6f35f" integrity="sha256-xrbzX27CBcVBNq0rXB/KmXJoiU13Hkdq/gTOCmfuBjg="></script>
-<script src="js/app.js?v=89498f70" integrity="sha256-iUmPcMW455F36oQFBhgHeCeycwtGQS0xTY5A0erZfJw="></script>
+<script src="js/tools.js?v=11a3d446" integrity="sha256-EaPURgKfMa+M4qRYVPIafG3pf52s1CF8yUMY4sympmQ="></script>
+<script src="js/app.js?v=4828d675" integrity="sha256-SCjWdSEUeUDwIWAZkBn1T8gOXaZCZ3OQAFnXe6Yfre0="></script>
 </body>
 </html>

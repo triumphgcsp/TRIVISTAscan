@@ -1,7 +1,7 @@
 /* Saving, PDF tools, watermark, page numbers, settings and backup. */
 'use strict';
 const Tools = (() => {
-  const A = () => window.App, shut = () => A().$('#sheet').close(), VERSION = '4.3';
+  const A = () => window.App, shut = () => A().$('#sheet').close(), VERSION = '4.4';
   const btn = (t, f, o) => A().el('button', { textContent: t, onclick: f, ...o }), h3 = t => A().el('h3', { textContent: t }), p = (t, c = '') => A().el('p', { textContent: t, className: c }), acts = (...k) => A().el('div', { className: 'acts' }, ...k), h2 = t => A().el('h2', { textContent: t });
   const field = (ph, o) => A().el('input', { className: 'field', placeholder: ph, 'aria-label': ph, ...o }), check = (t, on, f) => A().el('label', { className: 'check' }, A().el('input', { type: 'checkbox', checked: on, onchange() { f(this.checked); } }), t);
   const slide = (t, min, max, v, f) => A().el('label', { className: 'slide' }, t, A().el('input', { type: 'range', min, max, value: v, oninput() { f(+this.value); } }));
@@ -163,6 +163,7 @@ const Tools = (() => {
     }), { className: 'do' })));
   }
   const START = {
+    gps: () => A().gps(),
     edit: () => on('Edit a PDF or photo', 'Add and replace text, highlight, draw, cover, and place pictures and logos.', () => A().openTab('edit')),
     sign: () => on('Sign a document', 'Draw, type or photograph your signature, then place it on the page.', () => A().openTab('sign')),
     merge, split: () => on('Split a PDF', 'Turn one file into several.', split), compress: () => on('Make a file smaller', 'Choose the file to shrink.', compress),
@@ -173,7 +174,7 @@ const Tools = (() => {
   const start = k => START[k]();
   function more() {
     const { doc } = A(), ps = docPages(), b = (t, f) => btn(t, f, { disabled: !ps.length });
-    A().sheet(h2('More for this file'), A().el('div', { className: 'acts menu' }, b('Share as PDF', share), b('Redo crop, cleaning and name', () => { shut(); A().redoSheet(doc); }), b('Fix crop and direction', () => { shut(); A().fitAgain(ps); }), b('Name from the document', () => { shut(); A().nameDoc(doc).catch(A().failed); }), b('Read text', () => A().askOCR(ps, () => A().showText(ps))), btn('Add another file', merge), b('Split into files', split), b('Make the file smaller', compress), b(doc.marks?.water ? 'Watermark (on)' : 'Watermark', watermark), b(doc.marks?.num ? 'Page numbers (on)' : 'Page numbers', numbers), b('Protect with a password', () => save(null, { kind: 'pdf', open: 'password' })), b('Save as photos', () => save(null, { kind: 'jpg' })), b('Save as Word or text', () => save(null, { kind: 'docx' })), btn('Name, folder, copy or delete', () => A().docMenu(doc))));
+    A().sheet(h2('More for this file'), A().el('div', { className: 'acts menu' }, ...[ps.some(x => x.geo) ? b('GPS photo report', () => Site.report(ps)) : null, b('Share as PDF', share), b('Redo crop, cleaning and name', () => { shut(); A().redoSheet(doc); }), b('Fix crop and direction', () => { shut(); A().fitAgain(ps); }), b('Name from the document', () => { shut(); A().nameDoc(doc).catch(A().failed); }), b('Read text', () => A().askOCR(ps, () => A().showText(ps))), btn('Add another file', merge), b('Split into files', split), b('Make the file smaller', compress), b(doc.marks?.water ? 'Watermark (on)' : 'Watermark', watermark), b(doc.marks?.num ? 'Page numbers (on)' : 'Page numbers', numbers), b('Protect with a password', () => save(null, { kind: 'pdf', open: 'password' })), b('Save as photos', () => save(null, { kind: 'jpg' })), b('Save as Word or text', () => save(null, { kind: 'docx' })), btn('Name, folder, copy or delete', () => A().docMenu(doc))].filter(Boolean)));
   }
 
   /* ---------- backup ---------- */
@@ -191,8 +192,8 @@ const Tools = (() => {
   }
   /* a backup can come from anywhere: only records of the right shape are let in, and they never replace what is here */
   const num = (v, a, b) => Number.isFinite(v) && v >= a && v <= b, name = v => typeof v === 'string' && /^[\w-]{1,64}$/.test(v), pair = q => Array.isArray(q) && q.length === 2 && q.every(v => num(v, -1, 2)), from = s => s == null || (name(s.id) && Number.isInteger(s.n) && s.n >= 0);
-  const soundDoc = d => d && typeof d === 'object' && name(d.id) && typeof d.name === 'string' && d.name.length < 400 && Array.isArray(d.order) && d.order.every(name) && num(d.updated ?? 0, 0, 1e14) && (d.folder == null || typeof d.folder === 'string');
-  const soundPage = x => x && typeof x === 'object' && name(x.id) && name(x.doc) && Array.isArray(x.quad) && x.quad.length === 4 && x.quad.every(pair) && num(x.w ?? 0, 0, 20000) && num(x.h ?? 0, 0, 20000) && Number.isInteger(x.turns) && from(x.src) && from(x.was) && (x.strokes == null || (Array.isArray(x.strokes) && x.strokes.every(s => num(s?.r, 0, 2) && Array.isArray(s.p) && s.p.every(pair)))) && (x.items == null || (Array.isArray(x.items) && x.items.every(i => i && typeof i === 'object' && typeof i.type === 'string'))) && (x.text == null || (Array.isArray(x.text.lines) && Array.isArray(x.text.paras)));
+  const soundDoc = d => d && typeof d === 'object' && name(d.id) && typeof d.name === 'string' && d.name.length < 400 && Array.isArray(d.order) && d.order.every(name) && num(d.updated ?? 0, 0, 1e14) && (d.folder == null || typeof d.folder === 'string') && (d.site == null || typeof d.site.msg === 'string') && (d.report == null || (['title', 'about', 'by'].every(k => typeof d.report[k] === 'string') && [1, 2, 4].includes(d.report.per) && ['small', 'medium', 'clear'].includes(d.report.size)));
+  const soundPage = x => x && typeof x === 'object' && name(x.id) && name(x.doc) && Array.isArray(x.quad) && x.quad.length === 4 && x.quad.every(pair) && num(x.w ?? 0, 0, 20000) && num(x.h ?? 0, 0, 20000) && Number.isInteger(x.turns) && Site.sound(x.geo) && (x.msg == null || typeof x.msg === 'string') && from(x.src) && from(x.was) && (x.strokes == null || (Array.isArray(x.strokes) && x.strokes.every(s => num(s?.r, 0, 2) && Array.isArray(s.p) && s.p.every(pair)))) && (x.items == null || (Array.isArray(x.items) && x.items.every(i => i && typeof i === 'object' && typeof i.type === 'string'))) && (x.text == null || (Array.isArray(x.text.lines) && Array.isArray(x.text.paras)));
   async function restore(f) {
     const { Store, count, toast } = A();
     if (await Safe.isLockedFile(f)) { let again = false; for (;;) { const pw = await A().ask(again ? 'That password is not right. Try again.' : 'This backup has a password', 'Password', 'password'); if (pw === null) return; const r = await during('Opening the backup', 1, async () => ({ file: await Safe.openFile(f, pw) })); if (!r) return; if (r.file) { f = r.file; break; } again = true; } }
@@ -254,5 +255,5 @@ const Tools = (() => {
       part('Privacy', p('Your files stay on this device. We do not upload, copy or keep them.'), acts(btn('Read the full disclaimer', A().showTerms))),
       part('About', el('img', { className: 'mark', src: 'mark.svg', alt: '', width: 56, height: 56 }), p(`TRIVISTA Scan ${VERSION}`), p('A product of TRIUMPHGCSP'), p('Credits: SSTECH SALEM COMMERCIALS PRIVATE LIMITED', 'note'), el('p', {}, 'Contact: ', A().mail()), h3('Source code'), p('Copyright © 2027 TRIUMPHGCSP. All rights reserved.'), el('p', {}, 'The code of this app can be read by anyone on GitHub. To reuse it, you need written permission from ', A().mail(), ' and must visibly credit TRIUMPHGCSP.'), link('github.com/triumphgcsp/TRIVISTAscan', 'https://github.com/triumphgcsp/TRIVISTAscan'), h3('Open source parts used'), p('TRIVISTA Scan is built with the free software below. Thank you to everyone who made it. Each part stays under its own licence.'), ...PARTS.flatMap(([g, list]) => [el('h3', { className: 'group', textContent: g }), el('ul', { className: 'parts' }, ...list.map(partRow))]), p('This software is based in part on the work of the Independent JPEG Group.', 'note')));
   }
-  return { offer, lockSheet, save, share, watermark, numbers, settings, theme, start, more, makePDF, flatten };
+  return { offer, during, lockSheet, save, share, watermark, numbers, settings, theme, start, more, makePDF, flatten };
 })();

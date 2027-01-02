@@ -11,6 +11,7 @@ A product of TRIUMPHGCSP. Credits: SSTECH SALEM COMMERCIALS PRIVATE LIMITED. Con
 - Removes fingers at the page edge, shadows and dull paper colour
 - Book mode splits an open book into two pages; ID card mode; whiteboard mode
 - Adjust corners, change the look, rotate, erase marks, move, delete
+- GPS photos for site inspection and survey work: latitude, longitude, accuracy, date, time and your own message under each photo, and a PDF report from the photos you choose
 - Reads text in English, Tamil, Hindi, Telugu, Kannada, Malayalam, Marathi, Bengali, Gujarati and Punjabi
 - Opens PDF files and keeps their pages sharp
 - Edit: add text, replace a line, highlight, underline, strike out, draw, shapes, cover, pictures and logos, stamps, dates
@@ -25,6 +26,7 @@ A product of TRIUMPHGCSP. Credits: SSTECH SALEM COMMERCIALS PRIVATE LIMITED. Con
 The full disclaimer and terms of use are in the app, under Settings and at the foot of the home screen.
 
 - Photos, pages, text and files are processed and stored only in the browser on the user's own device. They are not uploaded, copied or kept on any server.
+- Location is used only while the GPS photo camera is open and allowed. It is printed on the photo, kept on the device and not sent to any map or address service.
 - No advertising, analytics or cookies.
 - The app itself is downloaded from GitHub Pages. Like any web host, GitHub may record visitor details such as IP addresses. Files are not part of that.
 - Saved signatures stay in the browser. A certificate file and its password are used once and are not stored.
@@ -54,6 +56,7 @@ Before every release run `node tools/seal.mjs`. Report a weakness: see SECURITY.
 - PDF pages that are only a photo of paper can be cleaned like a scan with one tap, and put back later. Pages with real text are left alone unless you ask. Cleaned pages need their text read again to be searched.
 - Dark spots and shadows at the page edges are whitened. Part of a neighbouring sheet that has print on it can remain. Writing that a black spot fully covers cannot be brought back.
 - File names come from the title on the first page, read on the device. Without a clear title the date name stays. Names typed by hand are changed only when asked. Hard to read pages are tried in Tamil too.
+- GPS photos show what the phone reports. A reading older than 30 seconds is not used, one rougher than 50 metres is marked approximate with fewer decimals, and a photo without a reading says so. The browser cannot tell whether a phone's place or clock was faked, so these photos are not certified proof or a land survey. Photos from the gallery get no place or time.
 - Redo, in a file's menu, runs crop, cleaning and naming again from the stored photos. Crops and marks made by hand stay.
 - Sharing opens the device's own list of apps with the file attached. Word and ZIP files are saved first where the browser cannot attach them.
 - Locked PDFs are opened as pictures. Crop, clean-up and erase turn a PDF page into a picture first.
@@ -71,6 +74,7 @@ Plain HTML, CSS and JavaScript with no build step. Serve the folder with any web
 | `js/files.js` | PDF, ZIP and Word writers |
 | `js/store.js` | Storage on the phone |
 | `js/items.js`, `js/edit.js` | Things placed on a page, the page editor, signatures and stamps |
+| `js/site.js` | GPS photos: location, the strip under the photo, the report |
 | `js/pdf.js` | Opening PDFs, joining them with scans, certificate signing and checking |
 | `js/tools.js` | Saving, PDF tools, watermark, settings, backup |
 | `js/app.js` | Screens, camera, text reading |
